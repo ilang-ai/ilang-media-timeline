@@ -30,7 +30,7 @@ QLY_VALUES = ("draft", "low", "std", "high", "max")
 REGION_KEYS = frozenset(["pts", "bnd", "vtx", "msk"])
 MEDIA_ENTITIES = {"@IMG": "I", "@VID": "V", "@AUD": "A"}
 
-VAL = r"(?:0\.\d{2}|1\.00)"
+VAL = r"(?:0\.[0-9]{2}|1\.00)"
 V_LINE = re.compile(r"^V:\[" + ",".join(d + "=(" + VAL + ")" for d in DIMS) + r"\]$")
 M_LINE = re.compile(r"^M:(M[1-8])\|conf:(" + VAL + r")$")
 R_LINE = re.compile(r"^R:(.{1,120})$")
@@ -218,11 +218,14 @@ def check_values(keys: dict) -> list[str]:
                 out.append("adh outside 0.00..1.00")
         except ValueError:
             out.append("adh is not a number")
-    if "asp" in keys and not re.match(r"^(\d+:\d+|auto)$", str(keys["asp"])):
+    if "asp" in keys and not re.match(r"^([1-9][0-9]*:[1-9][0-9]*|auto)$", str(keys["asp"])):
         out.append("asp is W:H or auto")
-    if "rsl" in keys and not re.match(r"^(\d+x\d+|auto|[a-z0-9_]+)$", str(keys["rsl"])):
-        out.append("rsl is WxH, a tier or auto")
-    if "fps" in keys and not re.match(r"^\d+$", str(keys["fps"])):
+    if "rsl" in keys:
+        r = str(keys["rsl"])
+        wxh = re.match(r"^[0-9]+x[0-9]+$", r)          # the WxH form: both sides positive
+        if (wxh and not re.match(r"^[1-9][0-9]*x[1-9][0-9]*$", r)) or (not wxh and not re.match(r"^(auto|[A-Za-z0-9_-]+)$", r)):
+            out.append("rsl is WxH with positive sides, a tier or auto")
+    if "fps" in keys and not re.match(r"^[1-9][0-9]*$", str(keys["fps"])):
         out.append("fps is a positive integer")
     if "dur" in keys:
         try:
@@ -230,8 +233,8 @@ def check_values(keys: dict) -> list[str]:
                 out.append("dur is a positive number of seconds")
         except ValueError:
             out.append("dur is not a number")
-    if "sed" in keys and not re.match(r"^(\d+|auto|none)$", str(keys["sed"])):
-        out.append("sed is a non-negative integer, auto or none")
+    if "sed" in keys and not re.match(r"^([0-9]+|auto)$", str(keys["sed"])):
+        out.append("sed is a non-negative integer or auto")
     return out
 
 

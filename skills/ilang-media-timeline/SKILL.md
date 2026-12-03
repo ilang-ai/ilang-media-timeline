@@ -20,15 +20,21 @@ whole timeline. Every take and the cut leave their file with the request and the
 3. `imt check <dir>/blueprint.ilang.md` until the canon validator reports 0 errors in strict mode and the checks report 0 findings.
 4. `imt render <dir>/blueprint.ilang.md --series-id <ID>` makes series/<ID>/: the takes, `v1-cut.mp4`, `timeline_v1.json`,
    `<ID>.ilang.md` and runs the gate. Mode 0 needs no key: edge-tts, Playwright cards, FFmpeg. Without network the voice is
-   a synthetic tone track and the record says so; never present it as speech.
+   a synthetic tone track, the record and the series document say so; never present it as speech. Without c2patool the
+   audio chains and the cut's chain are XMP sidecars and unsigned; say so when it matters. A `kind:image` or `kind:video`
+   take is refused by `imt render` (Mode 1 providers are a library contract, not a CLI path yet).
 5. `imt fanout ... --variants variants.json --series-id <ID>` renders each variant into its own series; unchanged takes come
    from the cache, the record shows cache_hits.
 6. `imt inspect series/<ID>` reads every chain back byte for byte before you show anything.
 7. Show the user the cut and one sentence. When they answer, `imt verdict series/<ID> --version v1 --status approved|rejected
    --why "<their words exactly as typed>"`. Never paraphrase, translate or shorten their words. Never change a verdict.
-8. On a rejection, `imt evolve series/<ID> --blueprint <blueprint>`: it writes the lesson (dna3_lessons.jsonl), proposes
-   `proposals/v2.ilang.md` as explicit key moves and one sentence. M3: show the sentence and wait for their go, then render it.
-   M6: the proposal repeats a recorded logical error; the user decides, you do not retry it on your own.
+   The command refuses words that hold a double quote, a vertical bar or a line break (the DECIDE line cannot carry them):
+   tell the user what was refused and ask them to retype; never alter the words yourself. `--status pending` with words
+   is the user's "pending with a change" and may be answered later.
+8. On a rejection, `imt evolve series/<ID>`: it starts from the blueprint the cut was rendered from, writes the lesson
+   (dna3_lessons.jsonl), proposes `proposals/<ID>/v2.ilang.md` as explicit key moves and one sentence. The mode it prints
+   is computed by f_v5 from the cut's vector. M3: show the sentence and wait for their go, then render it. M6: the proposal
+   repeats a recorded logical error; the user decides, you do not retry it on your own. M5: the cut has no verdict yet.
 9. `imt gate series/<ID> --spec <ilang-spec checkout>` before anything is shared. Exit 0 or fix the engine, never the record.
 10. End with the one line `S=0.00`, the action score f_v5 computes; the full JUDGE block when asked.
 

@@ -19,7 +19,9 @@ import shutil
 import subprocess
 import sys
 
-from . import blueprint, compositor, engine, series
+from . import blueprint, chain, compositor, engine, series
+
+FAILURES = (engine.EngineError, compositor.ToolMissing, series.SeriesError, chain.ChainError, blueprint.BlueprintError, RuntimeError, ValueError, OSError)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -41,7 +43,8 @@ def emit(args, record: dict, text: str) -> None:
 
 
 def cmd_init(a):
-    src = os.path.join(ROOT, "examples", "demo-vertical")
+    from . import providers
+    src = providers.DEMO
     os.makedirs(a.dir, exist_ok=True)
     for f in ("blueprint.ilang.md", "variants.json"):
         shutil.copyfile(os.path.join(src, f), os.path.join(a.dir, f))
@@ -75,7 +78,7 @@ def cmd_render(a):
     spec = need_spec(a.spec) if a.spec else None
     try:
         r = engine.render(a.blueprint, a.series_id, root=a.root, spec=spec, tts=a.tts, cards=a.cards, cache_root=a.cache, bgm=a.bgm)
-    except (engine.EngineError, compositor.ToolMissing, series.SeriesError) as e:
+    except FAILURES as e:
         print("render failed: %s" % e, file=sys.stderr)
         return 2
     lines = ["%s/%s: %s, %d ms, tts %s%s, cards %s, cache hits %d misses %d, %.1fs" % (
@@ -83,6 +86,7 @@ def cmd_render(a):
         r.cache["cache_hits"], r.cache["cache_misses"], r.seconds)]
     lines += ["  %s %s %s %s" % (t["version"], t["take"], t["file"], t["cache"]) for t in r.take_versions]
     lines.append("  delivered: %s" % json.dumps(r.delivered))
+    lines.append("  chain: %s; the cut's chain is its XMP sidecar (MC-CX-001)" % ("c2patool present" if chain.c2patool_path() else "c2patool absent, so audio chains are XMP sidecars, unsigned"))
     if r.gate_exit is not None:
         lines.append("  gate exit %d: %s" % (r.gate_exit, r.gate_output.replace("\n", " | ")))
     emit(a, r.as_dict(), "\n".join(lines))
@@ -92,8 +96,8 @@ def cmd_render(a):
 def cmd_fanout(a):
     spec = need_spec(a.spec) if a.spec else None
     try:
-        rs = engine.fanout(a.blueprint, a.variants, a.series_id, root=a.root, spec=spec, tts=a.tts, cards=a.cards, cache_root=a.cache)
-    except (engine.EngineError, compositor.ToolMissing, series.SeriesError) as e:
+        rs = engine.fanout(a.blueprint, a.variants, a.series_id, root=a.root, spec=spec, tts=a.tts, cards=a.cards, cache_root=a.cache, bgm=a.bgm)
+    except FAILURES as e:
         print("fanout failed: %s" % e, file=sys.stderr)
         return 2
     lines = []
@@ -105,7 +109,11 @@ def cmd_fanout(a):
 
 
 def cmd_inspect(a):
-    S = series.Series.load(a.series)
+    try:
+        S = series.Series.load(a.series)
+    except series.SeriesError as e:
+        print("inspect failed: %s" % e, file=sys.stderr)
+        return 2
     rows = S.inspect()
     ok = all(r["ok"] for r in rows)
     emit(a, {"series": S.id, "rows": rows, "ok": ok},
@@ -115,8 +123,8 @@ def cmd_inspect(a):
 
 
 def cmd_verdict(a):
-    S = series.Series.load(a.series)
     try:
+        S = series.Series.load(a.series)
         v = S.verdict(a.version, a.status, a.why)
     except series.SeriesError as e:
         print("verdict refused: %s" % e, file=sys.stderr)
@@ -130,7 +138,7 @@ def cmd_verdict(a):
 def cmd_evolve(a):
     try:
         r = engine.evolve(a.series, a.blueprint, a.version)
-    except (engine.EngineError, series.SeriesError) as e:
+    except FAILURES as e:
         print("evolve failed: %s" % e, file=sys.stderr)
         return 2
     emit(a, r, "%s: %s%s" % (r["mode"], r["sentence"], ("\n  next: " + r["run"]) if r.get("run") else ""))
@@ -139,7 +147,14 @@ def cmd_evolve(a):
 
 def cmd_gate(a):
     spec = need_spec(a.spec)
-    S = series.Series.load(a.series)
+    folder = a.series or a.series_opt
+    if not folder:
+        sys.exit("imt gate <series folder> [--spec X]  (or --series <folder>, the form of the book)")
+    try:
+        S = series.Series.load(folder)
+    except series.SeriesError as e:
+        print("gate failed: %s" % e, file=sys.stderr)
+        return 2
     code, out = S.gate(spec)
     emit(a, {"exit": code, "output": out}, out)
     return code
@@ -166,9 +181,16 @@ def main(argv=None) -> int:
     p = sub.add_parser("inspect"); p.add_argument("series"); p.set_defaults(fn=cmd_inspect)
     p = sub.add_parser("verdict"); p.add_argument("series"); p.add_argument("--version", required=True); p.add_argument("--status", required=True, choices=["approved", "rejected", "pending"])
     p.add_argument("--why", required=True); p.set_defaults(fn=cmd_verdict)
-    p = sub.add_parser("evolve"); p.add_argument("series"); p.add_argument("--blueprint", required=True); p.add_argument("--version", default=None); p.set_defaults(fn=cmd_evolve)
-    p = sub.add_parser("gate"); p.add_argument("series"); p.add_argument("--spec", default=default_spec()); p.set_defaults(fn=cmd_gate)
+    p = sub.add_parser("evolve"); p.add_argument("series"); p.add_argument("--blueprint", default=None, help="default: the blueprint the cut was rendered from")
+    p.add_argument("--version", default=None); p.set_defaults(fn=cmd_evolve)
+    p = sub.add_parser("gate"); p.add_argument("series", nargs="?", default=None); p.add_argument("--series", dest="series_opt", default=None)
+    p.add_argument("--spec", default=default_spec()); p.set_defaults(fn=cmd_gate)
     a = ap.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):                 # the owner's words print on any console; a saved verdict never reports a failure
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
     return a.fn(a)
 
 

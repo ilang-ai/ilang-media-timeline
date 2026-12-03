@@ -36,6 +36,17 @@ def today() -> str:
     return _dt.date.today().isoformat()
 
 
+def take_letters(n: int) -> str:
+    """a, b, ... z, aa, ab, ...: the n-th take letter (0-based), so a cut may have more than 26 takes."""
+    letters = "abcdefghijklmnopqrstuvwxyz"
+    out = ""
+    n += 1
+    while n > 0:
+        n, r = divmod(n - 1, 26)
+        out = letters[r] + out
+    return out
+
+
 def plain(s) -> str:
     """A FACT field value in the demo's manner: no quotes, no pipes, spaces as underscores."""
     return re.sub(r"\s+", "_", str(s).replace('"', "").replace("|", "/").replace("}", ")").replace("{", "(")).strip("_") or "none"
@@ -61,6 +72,8 @@ class Version:
     take_id: Optional[str] = None        # the blueprint take id (@TAKE_HOOK) for a take version
     cache: Optional[str] = None          # hit | miss | reused:<version>
     key: Optional[str] = None            # the content key of the take (cache.content_key)
+    tts: Optional[str] = None            # voice take: edge-tts | synthetic (the record says what the audio is)
+    blueprint: Optional[str] = None      # cut: the blueprint file it was rendered from (evolve starts there)
 
     def payload(self) -> bytes:
         return chain.payload_bytes(self.gen_line, self.judge.lines())
@@ -93,7 +106,7 @@ class Series:
         """v1a, v1b, ... : the takes of cut n in the order they were made."""
         prefix = "v%d" % n
         used = sum(1 for v in self.versions if v.kind == "take" and v.id.startswith(prefix) and v.id[len(prefix):].isalpha())
-        return prefix + "abcdefghijklmnopqrstuvwxyz"[used]
+        return prefix + take_letters(used)
 
     def version_with_key(self, key: str) -> Optional[Version]:
         return next((v for v in self.versions if v.key == key and v.kind == "take"), None)
@@ -118,6 +131,8 @@ class Series:
                      % (v.id, d.get("fmt", "none"), d.get("size", "none"), d.get("dur", "none"), d.get("fps", "none"), d.get("audio", "no"), d.get("sha256", "none")))
             if v.kind == "cut":
                 L.append("::FACT{%s_parents|takes:%s|timeline:%s|by:agent|conf:confirmed}" % (v.id, ";".join(v.parents) or "none", v.timeline_file or "none"))
+            if v.tts:
+                L.append("::FACT{%s_voice|tts:%s%s|by:agent|conf:confirmed}" % (v.id, plain(v.tts), "|note:a_tone_track_not_speech" if v.tts == "synthetic" else ""))
             if v.delta_keys:
                 L.append("::FACT{delta_%s_%s_keys|from:%s|to:%s|by:agent|conf:confirmed}" % (v.delta_keys[0], v.id, v.delta_keys[1], v.delta_keys[2]))
                 L.append("::FACT{delta_%s_%s_dims|from:%s|to:%s|by:agent|conf:confirmed}" % (v.delta_dims[0], v.id, v.delta_dims[1], v.delta_dims[2]))
@@ -149,7 +164,7 @@ class Series:
                 "versions": [{"id": v.id, "kind": v.kind, "file": v.file, "gen_line": v.gen_line, "judge": v.judge.lines(), "delivered": v.delivered,
                               "what": v.what, "why": v.why, "date": v.date, "parents": v.parents, "timeline_file": v.timeline_file,
                               "delta_keys": v.delta_keys, "delta_dims": v.delta_dims, "reading": v.reading, "settle": v.settle,
-                              "take_id": v.take_id, "cache": v.cache, "key": v.key} for v in self.versions]}
+                              "take_id": v.take_id, "cache": v.cache, "key": v.key, "tts": v.tts, "blueprint": v.blueprint} for v in self.versions]}
 
     @classmethod
     def load(cls, folder: str) -> "Series":
@@ -162,36 +177,41 @@ class Series:
             j = canon.parse_judge_block(v["judge"])
             s.versions.append(Version(v["id"], v["kind"], v["file"], v["gen_line"], j, v["delivered"], v["what"], v["why"], v["date"], v["parents"],
                                       v["timeline_file"], tuple(v["delta_keys"]) if v["delta_keys"] else None, tuple(v["delta_dims"]) if v["delta_dims"] else None,
-                                      v["reading"], tuple(v["settle"]) if v["settle"] else None, v.get("take_id"), v.get("cache"), v.get("key")))
+                                      v["reading"], tuple(v["settle"]) if v["settle"] else None, v.get("take_id"), v.get("cache"), v.get("key"),
+                                      v.get("tts"), v.get("blueprint")))
         return s
 
     @classmethod
     def open_or_create(cls, folder: str, series_id: str, presets: list, artifact: str) -> "Series":
         if os.path.isfile(os.path.join(folder, "_series.json")):
             return cls.load(folder)
-        if not re.match(r"^[A-Za-z0-9_-]+$", series_id):
-            raise SeriesError("a series ID is letters, digits, hyphens and underscores")
+        if not re.match(r"^[A-Za-z0-9-]+$", series_id):
+            raise SeriesError("a series ID is letters, digits and hyphens (MEDIA-CHAIN-MOTHER 1.2 RULE shape: the folder name)")
         return cls(folder, series_id, presets, artifact)
 
     # ------------------------------------------------ verdicts
     def verdict(self, vid: str, what: str, why: str) -> Version:
-        """The owner's answer on a version: what is approved, rejected or pending; why is the owner's words as typed.
-        Only a pending verdict is written; a verdict already given is never changed (BOUNDARY)."""
+        """The owner's answer on a version: what is approved, rejected or pending; why is the owner's words as typed
+        (MOTHER RULE words). A version answered approved or rejected is never changed (BOUNDARY); a pending version may
+        be answered, pending with a change included (MOTHER step 6). The answer replaces the word pending and nothing
+        else: the context date of the DECIDE stays the date the version was made."""
         v = self.get(vid)
         if v is None:
             raise SeriesError("no version %s" % vid)
         if what not in ("approved", "rejected", "pending"):
             raise SeriesError("what is approved, rejected or pending")
-        if v.what != "pending" or v.why != "pending":
+        if v.what != "pending":
             raise SeriesError("%s already carries the owner's verdict (%s); a verdict is never changed" % (vid, v.what))
-        if not why.strip() or '"' in why or "\n" in why:
-            raise SeriesError("why is the owner's words, one line, without double quotes")
-        v.what, v.why, v.date = what, why.strip(), today()
+        if not why.strip() or '"' in why or "|" in why or "\n" in why or "\r" in why:
+            raise SeriesError("why is the owner's words on one line; a double quote or a vertical bar cannot be written inside the DECIDE, ask the owner to retype")
+        v.what, v.why = what, why.strip()
         if v.kind == "cut":
             prev = self.previous_cut(v)
-            if prev is not None and prev.reading and prev.settle is None and what in ("approved", "rejected"):
+            settled = {c.settle[0] for c in self.cuts() if c.settle}
+            if prev is not None and prev.reading and prev.id not in settled and what in ("approved", "rejected"):
                 v.settle = (prev.id, "the_verdict_on_" + v.id, "held" if what == "approved" else "failed")
-            if what == "rejected" and v.reading is None:
+            changed = what == "rejected" or (what == "pending" and v.why != "pending")
+            if changed and v.reading is None:
                 v.reading = plain("the rejection followed the owner's words: " + why) + ";next_moves:" + ",".join(propose_moves(why).keys())
         return v
 
@@ -296,6 +316,14 @@ class Ledger:
             return []
         return [json.loads(l) for l in io.open(self.path, encoding="utf-8") if l.strip()]
 
+    def record_failure(self, series_id: str, version: str, stage: str, error: str) -> dict:
+        """A failed render or a broken gate is a lesson too (RULE dna3_no_repeat): one line, no keys, never a repeat match."""
+        row = {"date": today(), "series": series_id, "version": version, "kind": "failed_" + stage, "owner_words": "",
+               "keys_tried": {}, "logic": "the %s failed before the owner saw anything: %s" % (stage, " ".join(error.split())[:300])}
+        with io.open(self.path, "a", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        return row
+
     def record(self, series_id: str, version: str, why: str, keys_tried: dict) -> dict:
         row = {"date": today(), "series": series_id, "version": version, "owner_words": why.strip(),
                "keys_tried": {k: str(v) for k, v in sorted(keys_tried.items())}, "logic": logic_sentence(why, keys_tried, version)}
@@ -312,6 +340,19 @@ class Ledger:
             if tried and all(prop.get(k) == v for k, v in tried.items()):
                 return row
         return None
+
+
+def route_unanswered(vector: dict) -> tuple[dict, str]:
+    """MODULE::ROUTING, unknown dimension: the owner has not answered, so the verdict is unknown: cer = 0.29 -> f_v5 (STEP-2)."""
+    v = canon.lower(vector, "cer", 0.29)
+    return v, canon.f_v5(v)
+
+
+def route_awaiting_owner(vector: dict) -> tuple[dict, str]:
+    """A proposal the owner has not confirmed carries no authority to run: aut below the STEP-5 gate (BELOW_GATE: 0.55 - 0.01)
+    -> f_v5, which caps M1/M2 to M3 unless an earlier step holds."""
+    v = canon.lower(vector, "aut", 0.54)
+    return v, canon.f_v5(v)
 
 
 def route_repeat(vector: dict) -> tuple[dict, str]:

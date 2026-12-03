@@ -22,5 +22,8 @@ imt = "ilang_media_timeline.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+ilang_media_timeline = ["templates/*.html", "demo/demo-vertical/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -129,26 +129,59 @@ def align_faster_whisper(audio_path: str, language: Optional[str] = None) -> Opt
 
 # ------------------------------------------------------------------ mapping spoken words to the script's slots
 def attach_slots(words: list, script_words: list) -> list:
-    """Give each synthesized word the slot of the script word it speaks. The two sequences are aligned in order by
-    normalized text; a synthesizer that splits or joins tokens is handled by advancing the script pointer greedily,
-    so a slot boundary is never moved by more than the tokens the synthesizer merged."""
-    j = 0
+    """Give each synthesized word the slot of the script word it speaks. Alignment is by normalized text in speaking
+    order and tolerates what synthesizers do: a script token spoken in several pieces (hyphens, numbers), several script
+    tokens joined into one spoken word, a punctuation-only token dropped, a token missing within a window of three. A
+    spoken word that matches nothing keeps the current slot without advancing, so one odd token never shifts the slots
+    after it."""
+    toks = [(norm(t), slot) for t, slot in script_words]
+    n = len(toks)
+
+    def skip_empty(i):
+        while i < n and toks[i][0] == "":
+            i += 1
+        return i
+
+    j = skip_empty(0)        # the next script token to consume
+    part = ""                # the pieces of toks[j] spoken so far, when the synthesizer split it
     out = []
     for w in words:
         target = norm(w.text)
-        # advance the script pointer until its token matches, or until the joined script tokens cover this one
-        k = j
-        acc = ""
-        while k < len(script_words) and len(acc) < len(target):
-            acc += norm(script_words[k][0])
-            k += 1
-        if k > j and (acc.startswith(target) or target.startswith(acc) or acc == target):
-            slot = script_words[j][1]
-            j = k if acc == target or target.startswith(acc) else j
-        else:
-            slot = script_words[min(j, len(script_words) - 1)][1] if script_words else None
+        slot = toks[min(j, n - 1)][1] if n else None
+        if not target:
+            out.append(Word(w.index, w.text, w.start_ms, w.end_ms, slot))
+            continue
+        matched = False
+        if part and j < n:
+            if toks[j][0].startswith(part + target):
+                part += target
+                slot = toks[j][1]
+                if part == toks[j][0]:
+                    part = ""
+                    j = skip_empty(j + 1)
+                matched = True
+            else:
+                part = ""
+        if not matched:
+            for k in range(j, min(j + 4, n)):
+                tok = toks[k][0]
+                if not tok:
+                    continue
+                if tok == target:                                   # one to one
+                    slot, j, matched = toks[k][1], skip_empty(k + 1), True
+                    break
+                if tok.startswith(target):                          # the synthesizer split this script token
+                    slot, j, part, matched = toks[k][1], k, target, True
+                    break
+                if target.startswith(tok):                          # the synthesizer joined script tokens k.. into one word
+                    acc, kk = tok, k
+                    while len(acc) < len(target) and kk + 1 < n:
+                        kk += 1
+                        acc += toks[kk][0]
+                    if acc == target or target.startswith(acc):
+                        slot, j, matched = toks[k][1], skip_empty(kk + 1), True
+                        break
         out.append(Word(w.index, w.text, w.start_ms, w.end_ms, slot))
-    # a slot that received no word (synthesizer merged across its boundary) still gets the span of its neighbours
     return out
 
 
@@ -188,7 +221,7 @@ def build_timeline(syn: Synthesis, words: list, shots: list, overlays: list, tai
     overlay_rows = []
     for item in overlays:
         s, e = span(item)
-        overlay_rows.append({"name": item.name, "take": item.take, "start_ms": s, "end_ms": e, "layer": item.layer})
+        overlay_rows.append({"name": item.name, "take": item.take, "start_ms": s, "end_ms": e, "layer": item.layer, "region": item.region})
     karaoke = []
     for slot, (s, e) in windows.items():
         karaoke.append({"slot": slot, "start_ms": s, "end_ms": e, "words": [asdict(w) for w in words if w.slot == slot]})

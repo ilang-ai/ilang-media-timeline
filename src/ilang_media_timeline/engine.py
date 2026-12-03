@@ -2,8 +2,9 @@
 
 render: parse and check the blueprint; speak the script (edge-tts, or the synthetic fallback said out loud); compute
 the timeline from the word boundaries; for every card take compute the content key, reuse a stored render or render it;
-copy each take into the series folder as its own version and seal its chain; assemble the cut with FFmpeg; seal the cut
-(c2patool when present, else the XMP sidecar); write the series document; run the gate when a spec checkout is given.
+copy each take into the series folder as its own version and seal its chain (PNG text chunk; c2patool for an mp3 when
+present, else the XMP sidecar); assemble the cut with FFmpeg; seal the cut as its XMP sidecar always (MEDIA-CHAIN 1.2
+MC-CX-001: a cut of takes is not a generator original); write the series document; run the gate when a spec is given.
 fanout: render each variant into its own series folder, one cache for all, so unchanged takes are hits.
 evolve: from the owner's words on a rejected cut, propose the next blueprint as explicit key moves, record the lesson,
 and refuse (M6) a proposal that repeats a recorded logical error.
@@ -13,6 +14,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import posixpath
 import re
 import shutil
 import time
@@ -77,6 +79,22 @@ def _judge_for(bp: blueprint.Blueprint, take: blueprint.Take) -> canon.Judge:
     return canon.judge(vec, conf, reason)
 
 
+def variant_series_id(series_id: str, variant_id: str) -> str:
+    """<series>-<variant>, with the variant id written in the series alphabet (letters, digits, hyphens: MOTHER RULE shape)."""
+    return "%s-%s" % (series_id, re.sub(r"[^A-Za-z0-9-]+", "-", variant_id).strip("-"))
+
+
+def card_key(bp: blueprint.Blueprint, t: blueprint.Take, provider: str) -> str:
+    """The content key of a card: the GEN request, the resolved preset, and everything else that decides the pixels, the
+    template name, its bytes and the take's FACT fields (items), under the provider id."""
+    state = dict(bp.ref_state(t))
+    template = t.meta.get("template", "hook_banner")
+    state["_template"] = template
+    state["_template_sha256"] = providers.template_sha256(template)
+    state["_meta"] = {k: str(v) for k, v in sorted(t.meta.items())}
+    return cache.content_key(canonical_request(t.gen.text), state, provider)
+
+
 def speak(bp: blueprint.Blueprint, out_dir: str, tts: str, basename: str) -> tuple[aligner.Synthesis, str]:
     """(synthesis, note). tts: edge | synthetic | auto (edge, then the synthetic fallback, said so)."""
     text = bp.spoken_text()
@@ -102,14 +120,30 @@ def render(blueprint_path: str, series_id: str, root: str = "series", spec: Opti
     findings = blueprint.check(bp)
     if findings:
         raise EngineError("the blueprint does not check:\n  " + "\n  ".join(findings))
+    unsupported = [x for x in bp.take_list() if x.kind not in ("voice", "card", "cut")]
+    if unsupported:
+        raise EngineError("take%s %s %s kind:%s: imt render makes voice and card takes (Mode 0); an image or video take needs a Mode 1 "
+                          "provider, which is a library contract (providers.call_provider) not yet wired into the CLI" %
+                          ("s" if len(unsupported) > 1 else "", ", ".join(x.id for x in unsupported), "are" if len(unsupported) > 1 else "is", unsupported[0].kind))
     folder = os.path.join(root, series_id)
     os.makedirs(folder, exist_ok=True)
     cut_take = bp.cut()
     S = series.Series.open_or_create(folder, series_id, preset_lines(bp), cut_take.gen.keys.get("sbj", "a video"))
     n = S.next_cut_number()
+    ledger = series.Ledger(os.path.join(folder, "dna3_lessons.jsonl"))
+    try:
+        return _render(bp, blueprint_path, S, n, folder, root, series_id, spec, tts, cards, cache_root, bgm, t0)
+    except Exception as e:                                               # noqa: BLE001 - every failure is a lesson (RULE dna3_no_repeat)
+        ledger.record_failure(series_id, "v%d" % n, "render", "%s: %s" % (type(e).__name__, e))
+        raise
+
+
+def _render(bp, blueprint_path, S, n, folder, root, series_id, spec, tts, cards, cache_root, bgm, t0) -> RenderResult:
+    cut_take = bp.cut()
     store = cache.TakeCache(cache_root)
     work = os.path.join(folder, "_work")
     os.makedirs(work, exist_ok=True)
+    prefix = posixpath.join(root.replace(os.sep, "/").rstrip("/"), series_id)     # the WRIT path the chain names, as written under --root
     take_versions = []
     parents = []
     take_files = {}
@@ -118,8 +152,9 @@ def render(blueprint_path: str, series_id: str, root: str = "series", spec: Opti
     voice_take = next((t for t in bp.take_list() if t.kind == "voice"), None)
     if voice_take is None:
         raise EngineError("no voice take (::FACT{voice|id:@TAKE_VOICE|kind:voice|...} and its @AUD GEN line)")
-    provider_voice = "mode0-edge-tts" if tts != "synthetic" else "mode0-synthetic"
-    vkey = cache.content_key(canonical_request(voice_take.gen.text), bp.ref_state(voice_take), provider_voice)
+    req, ref = canonical_request(voice_take.gen.text), bp.ref_state(voice_take)
+    provider_voice = "mode0-synthetic" if tts == "synthetic" else "mode0-edge-tts"
+    vkey = cache.content_key(req, ref, provider_voice)
     hit = store.lookup(vkey)
     if hit:
         art, meta = hit
@@ -127,10 +162,12 @@ def render(blueprint_path: str, series_id: str, root: str = "series", spec: Opti
         note = meta.get("note", "")
     else:
         syn, note = speak(bp, work, tts, "voice")
+        actual = "mode0-" + syn.tts_mode
+        if actual != provider_voice:                 # the fallback is stored under its own name, never as the edge-tts result
+            vkey = cache.content_key(req, ref, actual)
         store.store(vkey, syn.audio_path, {"words": [asdict(w) for w in syn.words], "tts_mode": syn.tts_mode, "voice": syn.voice,
-                                           "duration_ms": syn.duration_ms, "note": note, "provider": provider_voice})
-        syn.audio_path = store.lookup(vkey)[0]
-        store.stats.hits -= 1   # that lookup was ours, not a reuse
+                                           "duration_ms": syn.duration_ms, "note": note, "provider": actual})
+        syn.audio_path = store.peek(vkey)[0]
     words = aligner.attach_slots(syn.words, bp.words())
     tl = aligner.build_timeline(syn, words, bp.shots, bp.overlays, fps=int(bp.resolved_keys(cut_take).get("fps", 30)))
     reused = S.version_with_key(vkey)
@@ -143,10 +180,10 @@ def render(blueprint_path: str, series_id: str, root: str = "series", spec: Opti
         voice_file = "%s-voice%s" % (vid, os.path.splitext(syn.audio_path)[1])
         shutil.copyfile(syn.audio_path, os.path.join(folder, voice_file))
         j = _judge_for(bp, voice_take)
-        gen_line = with_path(voice_take.gen, "series/%s/%s" % (series_id, voice_file))
+        gen_line = with_path(voice_take.gen, "%s/%s" % (prefix, voice_file))
         chain.seal(os.path.join(folder, voice_file), chain.payload_bytes(gen_line, j.lines()))
         S.versions.append(series.Version(vid, "take", voice_file, gen_line, j, compositor.probe(os.path.join(folder, voice_file)),
-                                         take_id=voice_take.id, cache="hit" if hit else "miss", key=vkey))
+                                         take_id=voice_take.id, cache="hit" if hit else "miss", key=vkey, tts=syn.tts_mode))
         parents.append(vid)
         take_versions.append({"version": vid, "take": voice_take.id, "file": voice_file, "cache": "hit" if hit else "miss"})
     tl["audio"] = voice_file
@@ -156,9 +193,10 @@ def render(blueprint_path: str, series_id: str, root: str = "series", spec: Opti
     # ---- the card takes: content key first, render only on a miss
     card_takes = [t for t in bp.take_list() if t.kind == "card"]
     provider_cards = "mode0-html-card" if cards == "playwright" and providers.playwright_available() else "mode0-pillow-card"
+    card_note = ""
     jobs, pending = [], []
     for t in card_takes:
-        key = cache.content_key(canonical_request(t.gen.text), bp.ref_state(t), provider_cards)
+        key = card_key(bp, t, provider_cards)
         reused = S.version_with_key(key)
         if reused:
             parents.append(reused.id)
@@ -169,24 +207,21 @@ def render(blueprint_path: str, series_id: str, root: str = "series", spec: Opti
             continue
         got = store.lookup(key)
         if got is None:
-            jobs.append(providers.CardJob(os.path.join(work, os.path.basename(t.gen.path)), t.meta.get("template", "hook_banner"), bp.resolved_keys(t), t.meta))
+            out_name = "%s-%s" % (t.id.lstrip("@").lower(), os.path.basename(t.gen.path))      # unique per take: two takes may share a file name
+            jobs.append((t, key, providers.CardJob(os.path.join(work, out_name), t.meta.get("template", "hook_banner"), bp.resolved_keys(t), t.meta)))
         pending.append((t, key, got))
     if jobs:
-        paths, provider_cards = providers.render_cards(jobs, prefer=cards)
-        for job, p in zip(jobs, paths):
-            t = next(x for x, k, g in pending if os.path.basename(x.gen.path) == os.path.basename(p) and g is None)
-            key = next(k for x, k, g in pending if x is t)
-            store.store(key, p, {"provider": provider_cards, "template": job.template})
+        paths, provider_cards, card_note = providers.render_cards([job for _, _, job in jobs], prefer=cards)
+        for (t, key, job), path in zip(jobs, paths):
+            store.store(key, path, {"provider": provider_cards, "template": job.template})
     for t, key, got in pending:
-        art, meta = store.lookup(key) if got is None else got
-        if got is None:
-            store.stats.hits -= 1
+        art, meta = got if got is not None else store.peek(key)
         vid = S.next_take_id(n)
         fname = "%s-%s" % (vid, os.path.basename(t.gen.path))
         dst = os.path.join(folder, fname)
         shutil.copyfile(art, dst)
         j = _judge_for(bp, t)
-        gen_line = with_path(t.gen, "series/%s/%s" % (series_id, fname))
+        gen_line = with_path(t.gen, "%s/%s" % (prefix, fname))
         chain.seal(dst, chain.payload_bytes(gen_line, j.lines()))
         S.versions.append(series.Version(vid, "take", fname, gen_line, j, compositor.probe(dst), take_id=t.id, cache="hit" if got else "miss", key=key))
         parents.append(vid)
@@ -203,22 +238,26 @@ def render(blueprint_path: str, series_id: str, root: str = "series", spec: Opti
     compositor.assemble(tl, take_files, os.path.join(folder, voice_file), os.path.join(folder, cut_file), w, h, fps,
                         keys.get("pal", ""), bgm_path=bgm, regions=regions, work_dir=work)
     j = _judge_for(bp, cut_take)
-    gen_line = with_path(cut_take.gen, "series/%s/%s" % (series_id, cut_file))
-    chain.seal(os.path.join(folder, cut_file), chain.payload_bytes(gen_line, j.lines()))
+    gen_line = with_path(cut_take.gen, "%s/%s" % (prefix, cut_file))
+    chain.seal(os.path.join(folder, cut_file), chain.payload_bytes(gen_line, j.lines()), prefer_c2pa=False)   # a cut's chain is its sidecar (MC-CX-001)
     delivered = compositor.probe(os.path.join(folder, cut_file))
-    cut = series.Version(cut_id, "cut", cut_file, gen_line, j, delivered, parents=parents, timeline_file=timeline_file, take_id=cut_take.id)
+    cut = series.Version(cut_id, "cut", cut_file, gen_line, j, delivered, parents=parents, timeline_file=timeline_file, take_id=cut_take.id,
+                         blueprint=blueprint_path.replace(os.sep, "/"))
     prev = S.cuts()[-1] if S.cuts() else None
     if prev is not None:
         cut.delta_keys = (prev.id,) + series.key_delta(_cut_keys(S, prev), _cut_keys(S, cut))
         cut.delta_dims = (prev.id,) + series.dim_delta(prev.judge, cut.judge)
     S.versions.append(cut)
     S.save()
+    notes = "; ".join(x for x in (note, card_note) if x)
     io.open(os.path.join(folder, "render_v%d.json" % n), "w", encoding="utf-8", newline="\n").write(
-        json.dumps({"takes": take_versions, "cache": store.stats.as_dict(), "tts_mode": syn.tts_mode, "note": note, "cards": provider_cards}, ensure_ascii=False, indent=1) + "\n")
+        json.dumps({"cut": cut_id, "duration_ms": tl["duration_ms"], "takes": take_versions, "cache": store.stats.as_dict(), "tts_mode": syn.tts_mode,
+                    "note": notes, "cards": provider_cards, "blueprint": cut.blueprint,
+                    "chain": {"c2patool": bool(chain.c2patool_path()), "cut": "xmp-sidecar"}}, ensure_ascii=False, indent=1) + "\n")
     code, out = (None, "")
     if spec:
         code, out = S.gate(spec)
-    return RenderResult(series_id, folder, cut_id, cut_file, timeline_file, tl["duration_ms"], syn.tts_mode, note, provider_cards, take_versions,
+    return RenderResult(series_id, folder, cut_id, cut_file, timeline_file, tl["duration_ms"], syn.tts_mode, notes, provider_cards, take_versions,
                         store.stats.as_dict(), code, out, round(time.time() - t0, 1), delivered)
 
 
@@ -241,7 +280,7 @@ def _cut_keys(S: series.Series, cut: series.Version) -> dict:
 def fanout(blueprint_path: str, variants_path: str, series_id: str, **kw) -> list:
     results = []
     for v in blueprint.load_variants(variants_path):
-        results.append(render(blueprint_path, "%s-%s" % (series_id, v["id"]), variant=v, **kw))
+        results.append(render(blueprint_path, variant_series_id(series_id, v["id"]), variant=v, **kw))
     return results
 
 
@@ -334,18 +373,28 @@ def _state_val(v: str) -> str:
     return '"%s"' % v if any(c in v for c in ", ") else v
 
 
-def evolve(series_folder: str, blueprint_path: str, cut_version: Optional[str] = None) -> dict:
-    """Read the owner's verdict on the latest (or named) cut; on a rejection write the lesson, propose the next blueprint
-    as key moves, and refuse the proposal (M6) when the ledger shows the same logic already failed."""
+def evolve(series_folder: str, blueprint_path: Optional[str] = None, cut_version: Optional[str] = None) -> dict:
+    """Read the owner's verdict on the latest (or named) cut. Every mode here is computed by f_v5 from the cut's perceived
+    vector through MODULE::ROUTING rows, never assigned: unanswered -> cer 0.29 (unknown) -> M5; approved -> the vector
+    as perceived; a proposal awaiting the owner's go -> aut below the STEP-5 gate -> M3; a proposal that repeats a
+    recorded logical error -> aut 0.29 -> M6 (DNA-3). On a rejection, or a pending answer with a change, the lesson is
+    written and the next blueprint proposed as key moves from the blueprint the cut was rendered from."""
     S = series.Series.load(series_folder)
     cut = S.get(cut_version) if cut_version else (S.cuts()[-1] if S.cuts() else None)
     if cut is None:
         raise EngineError("no cut in the series")
-    if cut.what == "pending":
-        return {"mode": "M5", "sentence": "the owner has not answered %s yet; nothing to evolve from" % cut.id, "version": cut.id}
+    if cut.kind != "cut":
+        raise EngineError("evolve reads the owner's verdict on a cut; %s is a take (its verdict is settled by the cut it belongs to)" % cut.id)
+    if cut.what == "pending" and cut.why == "pending":
+        vec, mode = series.route_unanswered(cut.judge.vector)
+        return {"mode": mode, "vector": vec, "sentence": "the owner has not answered %s yet; nothing to evolve from" % cut.id, "version": cut.id}
     if cut.what == "approved":
-        return {"mode": "M1", "sentence": "%s is approved; the series stays open for the next ask" % cut.id, "version": cut.id}
-    bp = blueprint.parse(blueprint_path)
+        return {"mode": canon.f_v5(cut.judge.vector), "vector": cut.judge.vector,
+                "sentence": "%s is approved; the series stays open for the next ask" % cut.id, "version": cut.id}
+    bp_path = blueprint_path or cut.blueprint
+    if not bp_path or not os.path.isfile(bp_path):
+        raise EngineError("no blueprint to evolve from: %s was rendered from %s; pass --blueprint" % (cut.id, cut.blueprint or "an unrecorded file"))
+    bp = blueprint.parse(bp_path)
     ledger = series.Ledger(os.path.join(series_folder, "dna3_lessons.jsonl"))
     tried = _logic_keys(S, cut)
     recorded = ledger.repeats(tried) or ledger.record(S.id, cut.id, cut.why, tried)
@@ -354,13 +403,30 @@ def evolve(series_folder: str, blueprint_path: str, cut_version: Optional[str] =
     repeat = ledger.repeats(proposed)
     if repeat:
         vec, mode = series.route_repeat(cut.judge.vector)
-        return {"mode": mode, "aut": vec["aut"], "sentence": "the proposal repeats a recorded logical error (%s, %s); the owner decides" % (repeat["version"], repeat["logic"]),
+        return {"mode": mode, "vector": vec, "aut": vec["aut"], "sentence": "the proposal repeats a recorded logical error (%s, %s); the owner decides" % (repeat["version"], repeat["logic"]),
                 "repeat_of": repeat, "version": cut.id, "lesson": recorded}
     n = int(cut.id[1:]) + 1
-    out_path = os.path.join(series_folder, "proposals", "v%d.ilang.md" % n)
+    out_path = os.path.join(proposals_dir(series_folder, S.id), "v%d.ilang.md" % n)
     write_blueprint(nb, bp.text, out_path)
-    return {"mode": "M3", "sentence": sentence.replace("vnext", "v%d" % n), "moves": moves, "proposal": out_path, "version": cut.id, "lesson": recorded,
-            "run": "imt render %s --series-id %s" % (out_path, S.id)}
+    vec, mode = series.route_awaiting_owner(cut.judge.vector)
+    shown = _relpath(out_path)
+    return {"mode": mode, "vector": vec, "sentence": sentence.replace("vnext", "v%d" % n), "moves": moves, "proposal": shown, "version": cut.id,
+            "lesson": recorded, "from_blueprint": bp_path, "run": "imt render %s --series-id %s" % (shown, S.id)}
+
+
+def proposals_dir(series_folder: str, series_id: str) -> str:
+    """proposals/<ID>/ beside the series root: the series folder holds one .ilang.md and nothing else that ends in .ilang.md
+    (MEDIA-CHAIN-MOTHER 1.2 RULE shape), so a proposed blueprint never lives inside it."""
+    root = os.path.dirname(os.path.abspath(series_folder.rstrip("/" + os.sep)))
+    return os.path.join(os.path.dirname(root), "proposals", series_id)
+
+
+def _relpath(path: str) -> str:
+    try:
+        rel = os.path.relpath(path)
+        return rel if not rel.startswith("..") else path
+    except ValueError:
+        return path
 
 
 def _logic_keys(S: series.Series, cut: series.Version) -> dict:

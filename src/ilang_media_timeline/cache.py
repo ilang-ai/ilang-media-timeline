@@ -58,6 +58,16 @@ class TakeCache:
         self.stats.miss_keys.append(key)
         return None
 
+    def peek(self, key: str):
+        """(artifact path, meta dict) without counting: for reading back what this run just stored."""
+        d = self._dir(key)
+        meta_path = os.path.join(d, "meta.json")
+        if not os.path.isfile(meta_path):
+            return None
+        meta = json.load(io.open(meta_path, encoding="utf-8"))
+        art = os.path.join(d, meta["artifact"])
+        return (art, meta) if os.path.isfile(art) else None
+
     def store(self, key: str, artifact_path: str, meta: dict) -> str:
         d = self._dir(key)
         os.makedirs(d, exist_ok=True)

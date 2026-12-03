@@ -8,3 +8,4 @@ dist/
 *.egg-info/
 .imt-cache/
 acceptance-report.json
+proposals/

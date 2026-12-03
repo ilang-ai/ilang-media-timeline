@@ -143,7 +143,8 @@ def xmp_sidecar_text(payload: bytes, file_sha256: str) -> str:
 def xmp_write(path: str, payload: bytes) -> str:
     """Write <path>.xmp beside the file, bound to the file's sha256 as it is now. Returns the sidecar path."""
     sidecar = path + ".xmp"
-    io.open(sidecar, "w", encoding="utf-8", newline="\n").write(xmp_sidecar_text(payload, sha256_file(path)))
+    text = xmp_sidecar_text(payload, sha256_file(path))        # built first: a refused payload leaves no empty sidecar behind
+    io.open(sidecar, "w", encoding="utf-8", newline="\n").write(text)
     return sidecar
 
 

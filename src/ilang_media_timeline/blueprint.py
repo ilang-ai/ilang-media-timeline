@@ -279,6 +279,16 @@ def check(bp: Blueprint) -> list[str]:
         for k in p.body:
             if k not in canon.REGION_KEYS:
                 out.append("%s: body key %s is not one of the four region body keys" % (e, k))
+    for t in bp.takes.values():
+        for k, v in t.gen.keys.items():
+            if "]]>" in str(v):
+                out.append("%s: %s holds the three characters that end a CDATA section (]]>); change the value before generating (MOTHER RULE seal)" % (t.id, k))
+        if t.kind == "voice" and " ".join(str(t.gen.keys.get("dlg", "")).split()) != " ".join(bp.spoken_text().split()):
+            out.append("%s: dlg is not the script (the voice speaks the script FACT; the GEN line must say the same words)" % t.id)
+    for e, p in bp.presets.items():
+        for k, v in list(p.fields.items()) + list(p.body.items()):
+            if "]]>" in str(v):
+                out.append("%s: %s holds ]]>, which no XMP sidecar can carry; change the value" % (e, k))
     if not bp.slots():
         out.append("the script cues no slot: nothing anchors a shot to a word")
     if not bp.shots:

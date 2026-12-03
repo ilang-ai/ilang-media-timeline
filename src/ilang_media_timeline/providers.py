@@ -21,7 +21,8 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-TEMPLATES = os.path.join(os.path.dirname(os.path.dirname(HERE)), "templates")
+TEMPLATES = os.path.join(HERE, "templates")                 # shipped inside the package (a wheel install keeps them)
+DEMO = os.path.join(HERE, "demo", "demo-vertical")            # the runnable demo, the same bytes as examples/demo-vertical
 _HEX = re.compile(r"#[0-9a-fA-F]{6}\b")
 
 
@@ -47,6 +48,15 @@ def template_vars(keys: dict, meta: dict) -> dict:
         v["item%d" % i] = html.escape(items[i - 1]) if len(items) >= i else ""
     v["items_html"] = "".join("<li><span class=\"n\">%d</span><span>%s</span></li>" % (i + 1, html.escape(t)) for i, t in enumerate(items))
     return v
+
+
+def template_sha256(template_name: str) -> str:
+    """The sha256 of the template file: part of a card's content key, so a changed template never yields a stale hit."""
+    import hashlib
+    path = os.path.join(TEMPLATES, template_name + ".html")
+    if not os.path.isfile(path):
+        raise FileNotFoundError("no template %s in %s" % (template_name, TEMPLATES))
+    return hashlib.sha256(io.open(path, "rb").read()).hexdigest()
 
 
 def render_html(template_name: str, vars_: dict) -> str:
@@ -158,11 +168,17 @@ def _wrap(text: str, width: int) -> list:
     return lines or [""]
 
 
-def render_cards(jobs: list, prefer: str = "playwright") -> tuple[list, str]:
-    """(paths, provider id). Playwright when present and asked for, else the Pillow fallback."""
+def render_cards(jobs: list, prefer: str = "playwright") -> tuple[list, str, str]:
+    """(paths, provider id, note). Playwright when present and asked for; the Pillow fallback otherwise, or when the
+    Playwright package is there but its browser is not, and the note says so (nothing is presented as the HTML card)."""
     if prefer == "playwright" and playwright_available():
-        return render_cards_playwright(jobs), "mode0-html-card"
-    return [render_card_pillow(j) for j in jobs], "mode0-pillow-card"
+        try:
+            return render_cards_playwright(jobs), "mode0-html-card", ""
+        except Exception as e:                                           # noqa: BLE001 - a missing browser is the usual cause
+            note = "playwright could not render (%s); the Pillow card stands in" % " ".join(str(e).split())[:160]
+            return [render_card_pillow(j) for j in jobs], "mode0-pillow-card", note
+    note = "" if prefer == "pillow" else "playwright is not installed; the Pillow card stands in"
+    return [render_card_pillow(j) for j in jobs], "mode0-pillow-card", note
 
 
 # ------------------------------------------------------------------ Mode 1: BYOK adapters

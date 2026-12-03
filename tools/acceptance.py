@@ -68,6 +68,7 @@ def main():
             if os.path.basename(d).startswith(sid):
                 shutil.rmtree(d, ignore_errors=True)
         shutil.rmtree(os.path.join(ROOT, ".imt-cache"), ignore_errors=True)
+        shutil.rmtree(os.path.join(ROOT, "proposals", sid), ignore_errors=True)
     bp = os.path.join("examples", "demo-vertical", "blueprint.ilang.md")
     variants = os.path.join("examples", "demo-vertical", "variants.json")
     series_dir = os.path.join("series", sid)
@@ -88,13 +89,16 @@ def main():
     R["items"]["A3"]["record"] = json.load(io.open(rec_path, encoding="utf-8")) if os.path.isfile(rec_path) else record_of(R["items"]["A3"])
     R["items"]["A3"]["ffprobe"] = probe_mp4(os.path.join(ROOT, series_dir, "v1-cut.mp4"))
     pr = R["items"]["A3"]["ffprobe"]
-    R["items"]["A3"]["pass"] = R["items"]["A3"]["exit"] == 0 and pr.get("exists") and pr["video"] and pr["video"][0] == "h264"         and pr["video"][1] == "yuv420p" and pr["video"][2] == "1080x1920" and pr["audio"] and pr["audio"][0] == "aac"
+    R["items"]["A3"]["pass"] = (R["items"]["A3"]["exit"] == 0 and pr.get("exists") and pr["video"] and pr["video"][0] == "h264"
+                                and pr["video"][1] == "yuv420p" and pr["video"][2] == "1080x1920" and pr["audio"] and pr["audio"][0] == "aac"
+                                and pr["duration_s"] > 0)
     # A4 fanout
     R["items"]["A4"] = run(imt + ["fanout", bp, "--variants", variants, "--series-id", sid, "--spec", spec, "--tts", a.tts, "--cards", a.cards])
     fan = {}
+    vfolder = lambda vid: os.path.join("series", "%s-%s" % (sid, vid.replace("_", "-")))      # engine.variant_series_id: the series alphabet
     for vid in ("variant_a", "variant_b"):
-        p = os.path.join(ROOT, "series", "%s-%s" % (sid, vid), "render_v1.json")
-        tl = os.path.join(ROOT, "series", "%s-%s" % (sid, vid), "timeline_v1.json")
+        p = os.path.join(ROOT, vfolder(vid), "render_v1.json")
+        tl = os.path.join(ROOT, vfolder(vid), "timeline_v1.json")
         if os.path.isfile(p):
             d = json.load(io.open(p, encoding="utf-8"))
             fan[vid] = {"cache_hits": d["cache"]["cache_hits"], "cache_misses": d["cache"]["cache_misses"], "tts_mode": d["tts_mode"],
@@ -102,13 +106,15 @@ def main():
     base_tl = os.path.join(ROOT, series_dir, "timeline_v1.json")
     fan["master_duration_ms"] = json.load(io.open(base_tl, encoding="utf-8"))["duration_ms"] if os.path.isfile(base_tl) else None
     R["items"]["A4"]["metrics"] = fan
-    ok4 = R["items"]["A4"]["exit"] == 0 and all(v.get("cache_hits", 0) >= 1 for k, v in fan.items() if k.startswith("variant")) \
-        and len({fan.get(k, {}).get("duration_ms") for k in ("variant_a", "variant_b")} | {fan["master_duration_ms"]}) == 3
+    durations = [fan.get(k, {}).get("duration_ms") for k in ("variant_a", "variant_b")] + [fan["master_duration_ms"]]
+    ok4 = (R["items"]["A4"]["exit"] == 0 and "variant_a" in fan and "variant_b" in fan
+           and all(v.get("cache_hits", 0) >= 1 for k, v in fan.items() if k.startswith("variant"))
+           and all(d is not None and d > 0 for d in durations) and len(set(durations)) == 3)
     R["items"]["A4"]["pass"] = ok4
     # A5 inspect (master and both variants)
     R["items"]["A5"] = run(imt + ["inspect", series_dir])
     for vid in ("variant_a", "variant_b"):
-        R["items"]["A5_" + vid] = run(imt + ["inspect", os.path.join("series", "%s-%s" % (sid, vid))])
+        R["items"]["A5_" + vid] = run(imt + ["inspect", vfolder(vid)])
     # ACCEPTANCE step 5: verdict, evolve, render v2, verdict v2
     R["items"]["verdict_v1"] = run(imt + ["verdict", series_dir, "--version", "v1", "--status", "rejected", "--why", "Opening hook is too slow and caption contrast is weak"])
     R["items"]["evolve"] = run(imt + ["evolve", series_dir, "--blueprint", bp, "--json"])
@@ -126,7 +132,7 @@ def main():
     code = ("import sys,os,json;sys.path.insert(0,%r);from ilang_media_timeline import series,engine;"
             "S=series.Series.load(%r);L=series.Ledger(os.path.join(%r,'dna3_lessons.jsonl'));"
             "rep=L.repeats(engine._logic_keys(S,S.get('v1')));vec,mode=series.route_repeat(S.get('v1').judge.vector);"
-            "print(json.dumps({'repeat_found':bool(rep),'mode':mode,'aut':vec['aut']}))") % (os.path.join(ROOT, "src"), os.path.join(ROOT, series_dir), os.path.join(ROOT, series_dir))
+            "print(json.dumps({'repeat_found':bool(rep),'mode':mode,'aut':vec['aut']}));sys.exit(0 if (rep and mode=='M6' and vec['aut']==0.29) else 1)") % (os.path.join(ROOT, "src"), os.path.join(ROOT, series_dir), os.path.join(ROOT, series_dir))
     R["items"]["dna3_block"] = run([PY, "-X", "utf8", "-c", code])
     # A6
     R["items"]["A6"] = run([PY, "-m", "pytest", "-q", "tests/test_series_and_evolve.py"])
@@ -137,10 +143,10 @@ def main():
     # A9 gate
     R["items"]["A9"] = run([PY, "-X", "utf8", os.path.join("tools", "check_series.py"), "--spec", spec, "--only", series_dir])
     R["items"]["A9_variants"] = run([PY, "-X", "utf8", os.path.join("tools", "check_series.py"), "--spec", spec,
-                                     "--only", os.path.join("series", sid + "-variant_a"), "--only", os.path.join("series", sid + "-variant_b")])
-    R["items"]["gate_cmd"] = run(imt + ["gate", series_dir, "--spec", spec])
+                                     "--only", vfolder("variant_a"), "--only", vfolder("variant_b")])
+    R["items"]["gate_cmd"] = run(imt + ["gate", "--spec", spec, "--series", series_dir])      # the book's literal form (ACCEPTANCE step 6)
     for v in ("variant_a", "variant_b"):
-        R["items"]["A4"].setdefault("ffprobe", {})[v] = probe_mp4(os.path.join(ROOT, "series", "%s-%s" % (sid, v), "v1-cut.mp4"))
+        R["items"]["A4"].setdefault("ffprobe", {})[v] = probe_mp4(os.path.join(ROOT, vfolder(v), "v1-cut.mp4"))
     # the ACCEPTANCE steps outside the rubric letters must also have run and exited 0
     steps = {k: R["items"][k]["exit"] == 0 for k in ("check", "verdict_v1", "evolve", "render_v2", "verdict_v2", "dna3_block", "A5_variant_a", "A5_variant_b", "A9_variants", "gate_cmd") if k in R["items"]}
     steps["settle_v1_held"] = "::FACT{settle_v1|reading:reading_v1|by:the_verdict_on_v2|value:held|conf:confirmed}" in         (io.open(os.path.join(ROOT, series_dir, sid + ".ilang.md"), encoding="utf-8").read() if os.path.isfile(os.path.join(ROOT, series_dir, sid + ".ilang.md")) else "")

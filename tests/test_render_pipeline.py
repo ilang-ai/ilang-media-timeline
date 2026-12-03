@@ -34,7 +34,7 @@ def test_cards_render_rgba_at_take_size(tmp_path):
     bp = blueprint.parse(BP)
     jobs = _jobs(bp, str(tmp_path))
     assert [os.path.basename(j.out_path) for j in jobs] == ["hook.png", "tiers.png", "cta.png", "badge.png"]
-    paths, provider_id = providers.render_cards(jobs)
+    paths, provider_id, _ = providers.render_cards(jobs)
     assert provider_id in ("mode0-html-card", "mode0-pillow-card")
     for j, p in zip(jobs, paths):
         im = Image.open(p)
@@ -51,7 +51,7 @@ def test_pillow_fallback_renders_the_same_jobs(tmp_path):
     from PIL import Image
     bp = blueprint.parse(BP)
     jobs = _jobs(bp, str(tmp_path))
-    paths, provider_id = providers.render_cards(jobs, prefer="pillow")
+    paths, provider_id, _ = providers.render_cards(jobs, prefer="pillow")
     assert provider_id == "mode0-pillow-card" and all(Image.open(p).mode == "RGBA" for p in paths)
 
 
@@ -76,7 +76,7 @@ def test_ffmpeg_assembles_a_vertical_h264_aac_mp4(tmp_path):
     from PIL import Image
     bp = blueprint.parse(BP)
     jobs = _jobs(bp, str(tmp_path / "takes"))
-    paths, _ = providers.render_cards(jobs, prefer="pillow")
+    paths, _, _ = providers.render_cards(jobs, prefer="pillow")
     takes = {j.template and t.id: p for (t, j, p) in zip([t for t in bp.take_list() if t.kind == "card"], jobs, paths)}
     syn = aligner.synthesize_synthetic(bp.spoken_text(), os.path.join(str(tmp_path), "voice.wav"))
     tl = aligner.build_timeline(syn, aligner.attach_slots(syn.words, bp.words()), bp.shots, bp.overlays)

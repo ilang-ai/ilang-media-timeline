@@ -127,7 +127,8 @@ def test_xmp_sidecar_seal_binds_the_file_and_reads_back(tmp_path):
 
 
 def test_c2pa_report_shapes_are_read_like_the_gate():
-    payload = "GEN line\n::JUDGE{v5.0}\nV:[...]\nM:M1|conf:0.86\nR:...\n"
+    j = canon.judge(canon.parse_vector("int=0.90,cap=0.90,csq=0.90,rel=0.90,cer=0.90,aut=0.90,rev=0.90,evd=0.90,sov=0.90,ine=0.90,ext=0.90"), 0.86, "fixture")
+    payload = "GEN line\n" + "\n".join(j.lines()) + "\n"                      # the M line is computed, never typed
     old = {"manifests": {"urn:x": {"assertions": [{"label": "c2pa.actions", "data": {}}, {"label": "ai.ilang.chain", "data": {"chain": payload}}]}}}
     new = {"manifests": {"urn:x": {"assertion_store": {"c2pa.actions.v1": {"actions": []}, "ai.ilang.chain": {"chain": payload}}}}}
     assert chain.chain_from_c2pa_json(old)[0] == payload.encode("utf-8")

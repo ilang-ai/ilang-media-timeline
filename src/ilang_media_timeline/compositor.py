@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 from typing import Optional
@@ -98,14 +99,35 @@ def background_png(path: str, width: int, height: int, pal: str = "") -> str:
 
 
 # ------------------------------------------------------------------ assembly
-def overlay_position(item: dict, size: tuple, frame: tuple, region_bnd: Optional[list] = None) -> tuple:
-    """x,y of an overlay: the region's bnd top-left scaled to the frame when a region is named, else the top-right
-    corner with a 40 px margin for layer top, the frame origin otherwise."""
+_BND_NUM = re.compile(r"^([0-9]+(?:\.[0-9]+)?)(px)?$")
+
+
+def parse_bnd(value, frame: tuple) -> tuple:
+    """bnd:[x1,y1,x2,y2] of SPEC-v4.2 §4.5.3 to pixels of the frame: normalised 0.00-1.00 scaled to width or height,
+    or absolute Npx as written. The value may be the raw body string or a list."""
+    parts = [str(x).strip() for x in value] if isinstance(value, (list, tuple)) else [x.strip() for x in str(value).strip().strip("[]").split(",")]
+    if len(parts) != 4:
+        raise ValueError("bnd is four values x1,y1,x2,y2: %r" % (value,))
+    out = []
+    for i, part in enumerate(parts):
+        m = _BND_NUM.match(part)
+        if not m:
+            raise ValueError("bnd value %r is neither normalised nor Npx" % part)
+        v = float(m.group(1))
+        out.append(int(round(v)) if m.group(2) else int(round(v * frame[i % 2])))
+    if not (out[0] < out[2] and out[1] < out[3]):
+        raise ValueError("bnd needs x1 < x2 and y1 < y2: %r" % (value,))
+    return tuple(out)
+
+
+def overlay_position(item: dict, size: tuple, frame: tuple, region_bnd=None) -> tuple:
+    """x,y of an overlay: the region's bnd top-left in frame pixels when a region is named, else the top-right corner
+    with a 40 px margin for layer top, the frame origin otherwise."""
     w, h = size
     fw, fh = frame
     if region_bnd:
-        x1, y1 = float(region_bnd[0]), float(region_bnd[1])
-        return int(x1 * fw), int(y1 * fh)
+        x1, y1, _, _ = parse_bnd(region_bnd, frame)
+        return x1, y1
     if item.get("layer") == "top":
         return fw - w - 40, 40
     return 0, 0
