@@ -1,0 +1,249 @@
+"""Providers behind the GEN line.
+
+Mode 0, local, no key: graphic cards rendered from the HTML templates in templates/ through Playwright Chromium, a
+bounded pool of min(4, cpu_count) workers each holding its own browser and closed in a finally; transparent RGBA PNG at
+the take's rsl. When Playwright is not installed the Pillow renderer draws the same card more plainly and says so.
+
+Mode 1, BYOK: a JSON manifest names external image, video or voice providers; the key comes from the environment
+(${ENV:NAME}) and is never written anywhere. The core (blueprint, cache, chain, series) never depends on any vendor.
+"""
+from __future__ import annotations
+
+import base64
+import html
+import io
+import json
+import os
+import re
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from typing import Optional
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TEMPLATES = os.path.join(os.path.dirname(os.path.dirname(HERE)), "templates")
+_HEX = re.compile(r"#[0-9a-fA-F]{6}\b")
+
+
+# ------------------------------------------------------------------ palette and template variables
+def palette(pal: str) -> dict:
+    """bg and accent from the pal string: the first two hex colours, else navy and amber."""
+    hexes = _HEX.findall(pal or "")
+    return {"bg": hexes[0] if hexes else "#0b1a33", "accent": hexes[1] if len(hexes) > 1 else "#f2b134", "fg": "#ffffff"}
+
+
+def size_of(keys: dict, default=(1080, 1920)) -> tuple[int, int]:
+    rsl = str(keys.get("rsl", ""))
+    m = re.match(r"^(\d+)x(\d+)$", rsl)
+    return (int(m.group(1)), int(m.group(2))) if m else default
+
+
+def template_vars(keys: dict, meta: dict) -> dict:
+    p = palette(keys.get("pal", ""))
+    items = [s.strip() for s in str(meta.get("items", "")).split(";") if s.strip()]
+    v = {"txt": html.escape(str(keys.get("txt", ""))), "bg": p["bg"], "accent": p["accent"], "fg": p["fg"],
+         "sbj": html.escape(str(keys.get("sbj", ""))), "mdm": html.escape(str(keys.get("mdm", "")))}
+    for i in range(1, 7):
+        v["item%d" % i] = html.escape(items[i - 1]) if len(items) >= i else ""
+    v["items_html"] = "".join("<li><span class=\"n\">%d</span><span>%s</span></li>" % (i + 1, html.escape(t)) for i, t in enumerate(items))
+    return v
+
+
+def render_html(template_name: str, vars_: dict) -> str:
+    path = os.path.join(TEMPLATES, template_name + ".html")
+    if not os.path.isfile(path):
+        raise FileNotFoundError("no template %s in %s" % (template_name, TEMPLATES))
+    t = io.open(path, encoding="utf-8").read()
+    return re.sub(r"\{\{(\w+)\}\}", lambda m: vars_.get(m.group(1), ""), t)
+
+
+# ------------------------------------------------------------------ Mode 0 card renderers
+@dataclass
+class CardJob:
+    out_path: str
+    template: str
+    keys: dict                         # resolved GEN keys (preset behind the line)
+    meta: dict = field(default_factory=dict)
+
+    @property
+    def size(self) -> tuple[int, int]:
+        return size_of(self.keys)
+
+
+def pool_size() -> int:
+    return max(1, min(4, os.cpu_count() or 1))
+
+
+def playwright_available() -> bool:
+    try:
+        import playwright.sync_api  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def _render_one_playwright(job: CardJob) -> str:
+    from playwright.sync_api import sync_playwright
+    w, h = job.size
+    html_text = render_html(job.template, template_vars(job.keys, job.meta))
+    os.makedirs(os.path.dirname(job.out_path) or ".", exist_ok=True)
+    pw = sync_playwright().start()
+    browser = None
+    try:
+        browser = pw.chromium.launch()
+        page = browser.new_page(viewport={"width": w, "height": h}, device_scale_factor=1)
+        page.set_content(html_text, wait_until="load")
+        page.screenshot(path=job.out_path, omit_background=True, full_page=False, type="png")
+    finally:
+        if browser is not None:
+            browser.close()
+        pw.stop()
+    from PIL import Image
+    im = Image.open(job.out_path)
+    if im.mode != "RGBA":                 # Chromium drops the alpha channel of a fully opaque page; every take is RGBA
+        im.convert("RGBA").save(job.out_path)
+    return job.out_path
+
+
+def render_cards_playwright(jobs: list, workers: Optional[int] = None) -> list:
+    """Render every job with a bounded pool; each worker owns its browser and closes it (no runaway processes)."""
+    n = min(workers or pool_size(), max(1, len(jobs)))
+    with ThreadPoolExecutor(max_workers=n) as ex:
+        return list(ex.map(_render_one_playwright, jobs))
+
+
+def render_card_pillow(job: CardJob) -> str:
+    """The fallback card: flat background, title text, items as lines; RGBA PNG at the take's size."""
+    from PIL import Image, ImageDraw, ImageFont
+    w, h = job.size
+    v = template_vars(job.keys, job.meta)
+    bg = tuple(int(v["bg"][i:i + 2], 16) for i in (1, 3, 5)) + (255,)
+    accent = tuple(int(v["accent"][i:i + 2], 16) for i in (1, 3, 5)) + (255,)
+    im = Image.new("RGBA", (w, h), bg if job.template != "badge" else (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    title = html.unescape(v["txt"])
+    size = max(24, int(min(w, h) / 12))
+    try:
+        font = ImageFont.load_default(size=size)
+        small = ImageFont.load_default(size=max(18, size * 2 // 3))
+    except TypeError:                                 # Pillow < 10.1
+        font = small = ImageFont.load_default()
+    if job.template == "badge":
+        d.rounded_rectangle([0, 0, w - 1, h - 1], radius=h // 4, fill=accent)
+        d.text((w // 2, h // 2), title, fill=(0, 0, 0, 255), font=small, anchor="mm")
+    else:
+        d.rectangle([0, int(h * 0.42), int(w * 0.18), int(h * 0.42) + 10], fill=accent)
+        y = int(h * 0.45)
+        for line in _wrap(title, 18):
+            d.text((int(w * 0.08), y), line, fill=(255, 255, 255, 255), font=font)
+            y += int(size * 1.3)
+        items = [s.strip() for s in str(job.meta.get("items", "")).split(";") if s.strip()]
+        for i, it in enumerate(items):
+            d.text((int(w * 0.08), y + 20 + i * int(size * 1.1)), "%d  %s" % (i + 1, it), fill=accent, font=small)
+    os.makedirs(os.path.dirname(job.out_path) or ".", exist_ok=True)
+    im.save(job.out_path)
+    return job.out_path
+
+
+def _wrap(text: str, width: int) -> list:
+    words, lines, cur = text.split(), [], ""
+    for w in words:
+        if len(cur) + len(w) + 1 > width and cur:
+            lines.append(cur)
+            cur = w
+        else:
+            cur = (cur + " " + w).strip()
+    if cur:
+        lines.append(cur)
+    return lines or [""]
+
+
+def render_cards(jobs: list, prefer: str = "playwright") -> tuple[list, str]:
+    """(paths, provider id). Playwright when present and asked for, else the Pillow fallback."""
+    if prefer == "playwright" and playwright_available():
+        return render_cards_playwright(jobs), "mode0-html-card"
+    return [render_card_pillow(j) for j in jobs], "mode0-pillow-card"
+
+
+# ------------------------------------------------------------------ Mode 1: BYOK adapters
+_ENV = re.compile(r"\$\{ENV:([A-Z0-9_]+)\}")
+
+
+class ProviderError(Exception):
+    pass
+
+
+@dataclass
+class Provider:
+    id: str
+    kind: str                 # image | video | voice
+    endpoint: str
+    method: str = "POST"
+    headers: dict = field(default_factory=dict)
+    body: dict = field(default_factory=dict)        # JSON with {{key}} placeholders filled from the GEN keys
+    response: dict = field(default_factory=dict)    # {"path": "data.0.b64_json", "encoding": "base64"} or {"path": "data.0.url", "encoding": "url"}
+
+    def resolved_headers(self) -> dict:
+        out = {}
+        for k, v in self.headers.items():
+            def sub(m):
+                name = m.group(1)
+                if name not in os.environ:
+                    raise ProviderError("provider %s needs environment variable %s" % (self.id, name))
+                return os.environ[name]
+            out[k] = _ENV.sub(sub, v)
+        return out
+
+    def filled_body(self, keys: dict) -> dict:
+        def fill(o):
+            if isinstance(o, str):
+                return re.sub(r"\{\{(\w+)\}\}", lambda m: str(keys.get(m.group(1), "")), o)
+            if isinstance(o, dict):
+                return {k: fill(v) for k, v in o.items()}
+            if isinstance(o, list):
+                return [fill(v) for v in o]
+            return o
+        return fill(self.body)
+
+
+def load_providers(manifest_path: str) -> dict:
+    data = json.load(io.open(manifest_path, encoding="utf-8"))
+    out = {}
+    for p in data.get("providers", []):
+        prov = Provider(p["id"], p["kind"], p["endpoint"], p.get("method", "POST"), p.get("headers", {}), p.get("body", {}), p.get("response", {}))
+        out[prov.id] = prov
+    return out
+
+
+def _dig(obj, path: str):
+    for part in path.split("."):
+        if isinstance(obj, list):
+            obj = obj[int(part)]
+        else:
+            obj = obj[part]
+    return obj
+
+
+def call_provider(prov: Provider, keys: dict, out_path: str, timeout: int = 180) -> str:
+    """Call the external provider with the GEN keys and write the artifact; nothing of the headers is logged."""
+    body = json.dumps(prov.filled_body(keys)).encode("utf-8")
+    req = urllib.request.Request(prov.endpoint, data=body if prov.method != "GET" else None, method=prov.method,
+                                 headers={"Content-Type": "application/json", **prov.resolved_headers()})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        payload = r.read()
+    enc = prov.response.get("encoding", "base64")
+    if enc == "binary":
+        data = payload
+    else:
+        doc = json.loads(payload.decode("utf-8"))
+        value = _dig(doc, prov.response["path"])
+        if enc == "base64":
+            data = base64.b64decode(value)
+        elif enc == "url":
+            with urllib.request.urlopen(value, timeout=timeout) as r2:
+                data = r2.read()
+        else:
+            raise ProviderError("unknown response encoding %s" % enc)
+    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+    io.open(out_path, "wb").write(data)
+    return out_path

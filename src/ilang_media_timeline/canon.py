@@ -207,6 +207,34 @@ def parse_gen(line: str) -> GenLine:
     return g
 
 
+def check_values(keys: dict) -> list[str]:
+    """The value forms of SPEC-v4.1 §4.4.3, on a GEN line or in a preset STATE."""
+    out = []
+    if "qly" in keys and keys["qly"] not in QLY_VALUES:
+        out.append("qly must be one of %s" % ", ".join(QLY_VALUES))
+    if "adh" in keys:
+        try:
+            if not 0.0 <= float(keys["adh"]) <= 1.0:
+                out.append("adh outside 0.00..1.00")
+        except ValueError:
+            out.append("adh is not a number")
+    if "asp" in keys and not re.match(r"^(\d+:\d+|auto)$", str(keys["asp"])):
+        out.append("asp is W:H or auto")
+    if "rsl" in keys and not re.match(r"^(\d+x\d+|auto|[a-z0-9_]+)$", str(keys["rsl"])):
+        out.append("rsl is WxH, a tier or auto")
+    if "fps" in keys and not re.match(r"^\d+$", str(keys["fps"])):
+        out.append("fps is a positive integer")
+    if "dur" in keys:
+        try:
+            if float(keys["dur"]) <= 0:
+                out.append("dur is a positive number of seconds")
+        except ValueError:
+            out.append("dur is not a number")
+    if "sed" in keys and not re.match(r"^(\d+|auto|none)$", str(keys["sed"])):
+        out.append("sed is a non-negative integer, auto or none")
+    return out
+
+
 def check_gen(g: GenLine) -> list[str]:
     """Findings against the closed registries; an empty list means the line is a request the profile knows."""
     out = []
@@ -218,30 +246,7 @@ def check_gen(g: GenLine) -> list[str]:
             out.append("%s is a region body key (SPEC-v4.2 §4.5.3), written in a STATE body, not on the GEN line" % k)
         elif k not in CORE_KEYS:
             out.append("%s is not in the 29-key core registry nor the 20-key media profile" % k)
-    if "qly" in g.keys and g.keys["qly"] not in QLY_VALUES:
-        out.append("qly must be one of %s" % ", ".join(QLY_VALUES))
-    if "adh" in g.keys:
-        try:
-            a = float(g.keys["adh"])
-            if not 0.0 <= a <= 1.0:
-                out.append("adh outside 0.00..1.00")
-        except ValueError:
-            out.append("adh is not a number")
-    if "asp" in g.keys and not re.match(r"^(\d+:\d+|auto)$", g.keys["asp"]):
-        out.append("asp is W:H or auto")
-    if "rsl" in g.keys and not re.match(r"^(\d+x\d+|auto|[a-z0-9_]+)$", g.keys["rsl"]):
-        out.append("rsl is WxH, a tier or auto")
-    if "fps" in g.keys and not re.match(r"^\d+$", g.keys["fps"]):
-        out.append("fps is a positive integer")
-    if "dur" in g.keys:
-        try:
-            if float(g.keys["dur"]) <= 0:
-                out.append("dur is a positive number of seconds")
-        except ValueError:
-            out.append("dur is not a number")
-    if "sed" in g.keys and not re.match(r"^(\d+|auto|none)$", g.keys["sed"]):
-        out.append("sed is a non-negative integer, auto or none")
-    return out
+    return out + check_values(g.keys)
 
 
 def format_gen(target: str, keys: dict, path: str) -> str:

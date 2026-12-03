@@ -1,0 +1,22 @@
+{
+  "variants": [
+    {
+      "id": "variant_a",
+      "label": "swapped three-second English hook; every other take reused from the cache",
+      "slots": {"hook": "One brain, every tool."},
+      "takes": {"@TAKE_HOOK": {"txt": "One brain, every tool."}}
+    },
+    {
+      "id": "variant_b",
+      "label": "Spanish localisation; the whole timeline reflows from the Spanish word boundaries",
+      "lang": "es",
+      "voice": "es-ES-AlvaroNeural",
+      "script": "@{hook}Tres herramientas, un cerebro.@{/hook} @{tiers}La mayoría de los agentes te olvidan cuando cierras la ventana. Algunos recuerdan una sesión. Uno te recuerda donde tú guardas la memoria.@{/tiers} @{cta}iLang guarda la memoria donde tú la tienes.@{/cta}",
+      "takes": {
+        "@TAKE_HOOK": {"txt": "Tres herramientas, un cerebro."},
+        "@TAKE_TIERS": {"txt": "¿Quién te recuerda?"},
+        "@TAKE_CTA": {"txt": "iLang guarda la memoria donde tú la tienes."}
+      }
+    }
+  ]
+}
