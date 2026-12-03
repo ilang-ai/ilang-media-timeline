@@ -22,7 +22,33 @@ def run(cmd, cwd=ROOT, timeout=1800):
     t0 = time.time()
     r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     return {"cmd": " ".join(cmd), "exit": r.returncode, "seconds": round(time.time() - t0, 1),
-            "stdout_tail": r.stdout.strip()[-1500:], "stderr_tail": r.stderr.strip()[-800:]}
+            "stdout_tail": r.stdout.strip()[-1500:], "stderr_tail": r.stderr.strip()[-800:], "_stdout": r.stdout}
+
+
+def record_of(item):
+    """The JSON a --json command printed, parsed from the whole stdout (never from a tail)."""
+    s = item.get("_stdout", "").strip()
+    if s[:1] in ("{", "["):
+        try:
+            return json.loads(s)
+        except ValueError:
+            return None
+    return None
+
+
+def probe_mp4(path):
+    """ffprobe readback of a delivered MP4: the streams and the container, as ffprobe reports them."""
+    from ilang_media_timeline import compositor
+    if not os.path.isfile(path):
+        return {"exists": False}
+    r = subprocess.run([compositor.ffprobe(), "-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height,pix_fmt,r_frame_rate,channels:format=duration,size",
+                        "-of", "json", path], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    d = json.loads(r.stdout or "{}")
+    v = [s for s in d.get("streams", []) if s.get("codec_type") == "video"]
+    a = [s for s in d.get("streams", []) if s.get("codec_type") == "audio"]
+    return {"exists": True, "video": (v[0].get("codec_name"), v[0].get("pix_fmt"), "%sx%s" % (v[0].get("width"), v[0].get("height")), v[0].get("r_frame_rate")) if v else None,
+            "audio": (a[0].get("codec_name"), a[0].get("channels")) if a else None,
+            "duration_s": round(float(d.get("format", {}).get("duration", 0)), 3), "bytes": int(d.get("format", {}).get("size", 0))}
 
 
 def main():
@@ -58,13 +84,11 @@ def main():
     R["items"]["check"] = run(imt + ["check", bp, "--spec", spec])
     # A3 render v1
     R["items"]["A3"] = run(imt + ["render", bp, "--series-id", sid, "--spec", spec, "--tts", a.tts, "--cards", a.cards, "--json"])
-    try:
-        R["items"]["A3"]["record"] = json.loads(R["items"]["A3"]["stdout_tail"]) if R["items"]["A3"]["stdout_tail"].startswith("{") else None
-    except ValueError:
-        R["items"]["A3"]["record"] = None
-    if R["items"]["A3"]["record"] is None and R["items"]["A3"]["exit"] == 0:
-        rec_path = os.path.join(ROOT, series_dir, "render_v1.json")
-        R["items"]["A3"]["record"] = json.load(io.open(rec_path, encoding="utf-8")) if os.path.isfile(rec_path) else None
+    rec_path = os.path.join(ROOT, series_dir, "render_v1.json")
+    R["items"]["A3"]["record"] = json.load(io.open(rec_path, encoding="utf-8")) if os.path.isfile(rec_path) else record_of(R["items"]["A3"])
+    R["items"]["A3"]["ffprobe"] = probe_mp4(os.path.join(ROOT, series_dir, "v1-cut.mp4"))
+    pr = R["items"]["A3"]["ffprobe"]
+    R["items"]["A3"]["pass"] = R["items"]["A3"]["exit"] == 0 and pr.get("exists") and pr["video"] and pr["video"][0] == "h264"         and pr["video"][1] == "yuv420p" and pr["video"][2] == "1080x1920" and pr["audio"] and pr["audio"][0] == "aac"
     # A4 fanout
     R["items"]["A4"] = run(imt + ["fanout", bp, "--variants", variants, "--series-id", sid, "--spec", spec, "--tts", a.tts, "--cards", a.cards])
     fan = {}
@@ -88,11 +112,16 @@ def main():
     # ACCEPTANCE step 5: verdict, evolve, render v2, verdict v2
     R["items"]["verdict_v1"] = run(imt + ["verdict", series_dir, "--version", "v1", "--status", "rejected", "--why", "Opening hook is too slow and caption contrast is weak"])
     R["items"]["evolve"] = run(imt + ["evolve", series_dir, "--blueprint", bp, "--json"])
-    ev = json.loads(R["items"]["evolve"]["stdout_tail"]) if R["items"]["evolve"]["stdout_tail"].startswith("{") else {}
+    ev = record_of(R["items"]["evolve"]) or {}
     R["items"]["evolve"]["record"] = ev
     if ev.get("proposal"):
-        R["items"]["render_v2"] = run(imt + ["render", ev["proposal"], "--series-id", sid, "--spec", spec, "--tts", a.tts, "--cards", a.cards])
+        R["items"]["render_v2"] = run(imt + ["render", ev["proposal"], "--series-id", sid, "--spec", spec, "--tts", a.tts, "--cards", a.cards, "--json"])
+        rec2 = os.path.join(ROOT, series_dir, "render_v2.json")
+        R["items"]["render_v2"]["record"] = json.load(io.open(rec2, encoding="utf-8")) if os.path.isfile(rec2) else record_of(R["items"]["render_v2"])
+        R["items"]["render_v2"]["ffprobe"] = probe_mp4(os.path.join(ROOT, series_dir, "v2-cut.mp4"))
         R["items"]["verdict_v2"] = run(imt + ["verdict", series_dir, "--version", "v2", "--status", "approved", "--why", "Faster opening and crisp contrast, ship it"])
+    else:
+        R["items"]["render_v2"] = {"exit": 1, "cmd": "not run: evolve returned no proposal", "seconds": 0, "stdout_tail": "", "stderr_tail": ""}
     # the DNA-3 block: a second evolve on a re-rejected identical logic -> M6, shown through the library (no third render)
     code = ("import sys,os,json;sys.path.insert(0,%r);from ilang_media_timeline import series,engine;"
             "S=series.Series.load(%r);L=series.Ledger(os.path.join(%r,'dna3_lessons.jsonl'));"
@@ -110,14 +139,23 @@ def main():
     R["items"]["A9_variants"] = run([PY, "-X", "utf8", os.path.join("tools", "check_series.py"), "--spec", spec,
                                      "--only", os.path.join("series", sid + "-variant_a"), "--only", os.path.join("series", sid + "-variant_b")])
     R["items"]["gate_cmd"] = run(imt + ["gate", series_dir, "--spec", spec])
+    for v in ("variant_a", "variant_b"):
+        R["items"]["A4"].setdefault("ffprobe", {})[v] = probe_mp4(os.path.join(ROOT, "series", "%s-%s" % (sid, v), "v1-cut.mp4"))
+    # the ACCEPTANCE steps outside the rubric letters must also have run and exited 0
+    steps = {k: R["items"][k]["exit"] == 0 for k in ("check", "verdict_v1", "evolve", "render_v2", "verdict_v2", "dna3_block", "A5_variant_a", "A5_variant_b", "A9_variants", "gate_cmd") if k in R["items"]}
+    steps["settle_v1_held"] = "::FACT{settle_v1|reading:reading_v1|by:the_verdict_on_v2|value:held|conf:confirmed}" in         (io.open(os.path.join(ROOT, series_dir, sid + ".ilang.md"), encoding="utf-8").read() if os.path.isfile(os.path.join(ROOT, series_dir, sid + ".ilang.md")) else "")
+    R["acceptance_steps"] = steps
+    for it in R["items"].values():
+        it.pop("_stdout", None)
     rubric = {k: R["items"][k].get("pass", R["items"][k]["exit"] == 0) for k in ("A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9")}
     R["rubric"] = rubric
-    R["all_pass"] = all(rubric.values())
+    R["all_pass"] = all(rubric.values()) and all(steps.values())
     R["tools"] = env_note
     out = os.path.join(ROOT, "acceptance-report.json")
     io.open(out, "w", encoding="utf-8", newline="\n").write(json.dumps(R, ensure_ascii=False, indent=1) + "\n")
     for k, v in rubric.items():
         print("%s %s" % (k, "PASS" if v else "FAIL"))
+    print("steps:", " ".join("%s=%s" % (k, "ok" if v else "FAIL") for k, v in steps.items()))
     print("report:", out)
     return 0 if R["all_pass"] else 1
 

@@ -169,8 +169,8 @@ class Series:
     def open_or_create(cls, folder: str, series_id: str, presets: list, artifact: str) -> "Series":
         if os.path.isfile(os.path.join(folder, "_series.json")):
             return cls.load(folder)
-        if not re.match(r"^[A-Za-z0-9-]+$", series_id):
-            raise SeriesError("a series ID is letters, digits and hyphens")
+        if not re.match(r"^[A-Za-z0-9_-]+$", series_id):
+            raise SeriesError("a series ID is letters, digits, hyphens and underscores")
         return cls(folder, series_id, presets, artifact)
 
     # ------------------------------------------------ verdicts

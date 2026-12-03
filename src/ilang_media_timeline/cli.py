@@ -148,7 +148,11 @@ def cmd_gate(a):
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="imt", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--json", action="store_true", help="print the record as JSON")
+    common = argparse.ArgumentParser(add_help=False)                       # --json is accepted before or after the command
+    common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="print the record as JSON")
     sub = ap.add_subparsers(dest="cmd", required=True)
+    _add = sub.add_parser
+    sub.add_parser = lambda name, **kw: _add(name, parents=[common], **kw)
     p = sub.add_parser("init"); p.add_argument("dir"); p.add_argument("--id", required=True); p.set_defaults(fn=cmd_init)
     p = sub.add_parser("check"); p.add_argument("blueprint"); p.add_argument("--spec", default=default_spec()); p.set_defaults(fn=cmd_check)
     for name, fn in (("render", cmd_render), ("fanout", cmd_fanout)):

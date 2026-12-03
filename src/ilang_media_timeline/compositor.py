@@ -117,7 +117,7 @@ def assemble(timeline: dict, takes: dict, voice_path: str, out_path: str, width:
     command and the caption file path. Raises ToolMissing without ffmpeg (nothing is faked)."""
     from PIL import Image
     ff = ffmpeg()
-    work = work_dir or os.path.dirname(os.path.abspath(out_path))
+    work = os.path.abspath(work_dir or os.path.dirname(os.path.abspath(out_path)))
     os.makedirs(work, exist_ok=True)
     dur_s = timeline["duration_ms"] / 1000.0
     bg = background_png(os.path.join(work, "_bg.png"), width, height, pal)
@@ -127,7 +127,7 @@ def assemble(timeline: dict, takes: dict, voice_path: str, out_path: str, width:
     layers = []
     idx = 1
     for row in timeline["shots"] + timeline["overlays"]:
-        png = takes[row["take"]]
+        png = os.path.abspath(takes[row["take"]])              # ffmpeg runs in work: every input is absolute
         inputs += ["-loop", "1", "-framerate", str(fps), "-t", "%.3f" % dur_s, "-i", png]
         size = Image.open(png).size
         is_overlay = row in timeline["overlays"]
@@ -138,11 +138,11 @@ def assemble(timeline: dict, takes: dict, voice_path: str, out_path: str, width:
         x, y = overlay_position(row, size, (width, height), bnd) if is_overlay else (0, 0)
         layers.append((idx, row["start_ms"] / 1000.0, row["end_ms"] / 1000.0, x, y))
         idx += 1
-    inputs += ["-i", voice_path]
+    inputs += ["-i", os.path.abspath(voice_path)]
     a_voice = idx
     idx += 1
     if bgm_path:
-        inputs += ["-stream_loop", "-1", "-i", bgm_path]
+        inputs += ["-stream_loop", "-1", "-i", os.path.abspath(bgm_path)]
         a_bgm = idx
     chain = ["[0:v]format=rgba[v0]"]
     last = "v0"
