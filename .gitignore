@@ -1,3 +1,4 @@
+series/
 .venv/
 __pycache__/
 *.pyc
@@ -6,4 +7,3 @@ build/
 dist/
 *.egg-info/
 .imt-cache/
-series/*/takes/

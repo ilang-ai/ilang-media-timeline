@@ -60,6 +60,7 @@ class Version:
     settle: Optional[tuple] = None       # (reading_of, by, value)
     take_id: Optional[str] = None        # the blueprint take id (@TAKE_HOOK) for a take version
     cache: Optional[str] = None          # hit | miss | reused:<version>
+    key: Optional[str] = None            # the content key of the take (cache.content_key)
 
     def payload(self) -> bytes:
         return chain.payload_bytes(self.gen_line, self.judge.lines())
@@ -88,8 +89,14 @@ class Series:
     def next_cut_number(self) -> int:
         return len(self.cuts()) + 1
 
-    def take_ids_for(self, n: int) -> str:
-        return "v%d%s" % (n, "abcdefghijklmnopqrstuvwxyz"[sum(1 for v in self.versions if v.kind == "take" and v.id.startswith("v%d" % n) and v.id[len("v%d" % n):].isalpha())])
+    def next_take_id(self, n: int) -> str:
+        """v1a, v1b, ... : the takes of cut n in the order they were made."""
+        prefix = "v%d" % n
+        used = sum(1 for v in self.versions if v.kind == "take" and v.id.startswith(prefix) and v.id[len(prefix):].isalpha())
+        return prefix + "abcdefghijklmnopqrstuvwxyz"[used]
+
+    def version_with_key(self, key: str) -> Optional[Version]:
+        return next((v for v in self.versions if v.key == key and v.kind == "take"), None)
 
     # ------------------------------------------------ writing
     def render_document(self) -> str:
@@ -142,7 +149,7 @@ class Series:
                 "versions": [{"id": v.id, "kind": v.kind, "file": v.file, "gen_line": v.gen_line, "judge": v.judge.lines(), "delivered": v.delivered,
                               "what": v.what, "why": v.why, "date": v.date, "parents": v.parents, "timeline_file": v.timeline_file,
                               "delta_keys": v.delta_keys, "delta_dims": v.delta_dims, "reading": v.reading, "settle": v.settle,
-                              "take_id": v.take_id, "cache": v.cache} for v in self.versions]}
+                              "take_id": v.take_id, "cache": v.cache, "key": v.key} for v in self.versions]}
 
     @classmethod
     def load(cls, folder: str) -> "Series":
@@ -155,7 +162,7 @@ class Series:
             j = canon.parse_judge_block(v["judge"])
             s.versions.append(Version(v["id"], v["kind"], v["file"], v["gen_line"], j, v["delivered"], v["what"], v["why"], v["date"], v["parents"],
                                       v["timeline_file"], tuple(v["delta_keys"]) if v["delta_keys"] else None, tuple(v["delta_dims"]) if v["delta_dims"] else None,
-                                      v["reading"], tuple(v["settle"]) if v["settle"] else None, v.get("take_id"), v.get("cache")))
+                                      v["reading"], tuple(v["settle"]) if v["settle"] else None, v.get("take_id"), v.get("cache"), v.get("key")))
         return s
 
     @classmethod

@@ -1,0 +1,403 @@
+"""The engine: one blueprint in, one sealed cut out, every take and the cut a version in the series document.
+
+render: parse and check the blueprint; speak the script (edge-tts, or the synthetic fallback said out loud); compute
+the timeline from the word boundaries; for every card take compute the content key, reuse a stored render or render it;
+copy each take into the series folder as its own version and seal its chain; assemble the cut with FFmpeg; seal the cut
+(c2patool when present, else the XMP sidecar); write the series document; run the gate when a spec checkout is given.
+fanout: render each variant into its own series folder, one cache for all, so unchanged takes are hits.
+evolve: from the owner's words on a rejected cut, propose the next blueprint as explicit key moves, record the lesson,
+and refuse (M6) a proposal that repeats a recorded logical error.
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import re
+import shutil
+import time
+from dataclasses import dataclass, field, asdict
+from typing import Optional
+
+from . import aligner, blueprint, cache, canon, chain, compositor, providers, series
+
+DEFAULT_CACHE = ".imt-cache"
+
+
+class EngineError(Exception):
+    pass
+
+
+@dataclass
+class RenderResult:
+    series_id: str
+    folder: str
+    cut_version: str
+    cut_file: str
+    timeline_file: str
+    duration_ms: int
+    tts_mode: str
+    tts_note: str
+    card_provider: str
+    take_versions: list
+    cache: dict
+    gate_exit: Optional[int]
+    gate_output: str
+    seconds: float
+    delivered: dict
+
+    def as_dict(self) -> dict:
+        return asdict(self)
+
+
+def preset_lines(bp: blueprint.Blueprint) -> list:
+    """The ::STATE lines of the blueprint's look and voice presets, copied as written (the series keeps them as is)."""
+    out = []
+    for line in bp.text.split("\n"):
+        if line.startswith("::STATE{") and not line.startswith("::STATE{@OWNER") and " kind:take" not in line:
+            out.append(line)
+    return out
+
+
+def canonical_request(gen_text: str) -> str:
+    """The GEN operation alone, without the WRIT that names the output path: the request is the same wherever it is saved."""
+    return gen_text.split("]=>", 1)[0] + "]"
+
+
+def with_path(gen: canon.GenLine, path: str) -> str:
+    return canon.format_gen(gen.target, gen.keys, path)
+
+
+def _judge_for(bp: blueprint.Blueprint, take: blueprint.Take) -> canon.Judge:
+    vec = bp.judge_vector
+    if "vector" in take.meta:
+        vec = canon.parse_vector(take.meta["vector"])
+    conf = float(take.meta.get("confidence", bp.judge_conf))
+    reason = take.meta.get("reason", bp.judge_reason)
+    return canon.judge(vec, conf, reason)
+
+
+def speak(bp: blueprint.Blueprint, out_dir: str, tts: str, basename: str) -> tuple[aligner.Synthesis, str]:
+    """(synthesis, note). tts: edge | synthetic | auto (edge, then the synthetic fallback, said so)."""
+    text = bp.spoken_text()
+    voice = bp.voice() or "en-US-GuyNeural"
+    if tts in ("edge", "auto"):
+        try:
+            return aligner.synthesize_edge(text, voice, os.path.join(out_dir, basename + ".mp3")), ""
+        except RuntimeError as e:
+            if tts == "edge":
+                raise EngineError(str(e))
+            note = "edge-tts unavailable (%s); synthetic tone-burst audio stands in, tts_mode synthetic" % str(e)[:160]
+    else:
+        note = "synthetic tone-burst audio by request (--tts synthetic); not speech"
+    return aligner.synthesize_synthetic(text, os.path.join(out_dir, basename + ".wav"), voice="synthetic"), note
+
+
+def render(blueprint_path: str, series_id: str, root: str = "series", spec: Optional[str] = None, variant: Optional[dict] = None,
+           tts: str = "auto", cards: str = "playwright", cache_root: str = DEFAULT_CACHE, bgm: Optional[str] = None) -> RenderResult:
+    t0 = time.time()
+    bp = blueprint.parse(blueprint_path)
+    if variant:
+        bp = blueprint.apply_variant(bp, variant)
+    findings = blueprint.check(bp)
+    if findings:
+        raise EngineError("the blueprint does not check:\n  " + "\n  ".join(findings))
+    folder = os.path.join(root, series_id)
+    os.makedirs(folder, exist_ok=True)
+    cut_take = bp.cut()
+    S = series.Series.open_or_create(folder, series_id, preset_lines(bp), cut_take.gen.keys.get("sbj", "a video"))
+    n = S.next_cut_number()
+    store = cache.TakeCache(cache_root)
+    work = os.path.join(folder, "_work")
+    os.makedirs(work, exist_ok=True)
+    take_versions = []
+    parents = []
+    take_files = {}
+
+    # ---- the voice take
+    voice_take = next((t for t in bp.take_list() if t.kind == "voice"), None)
+    if voice_take is None:
+        raise EngineError("no voice take (::FACT{voice|id:@TAKE_VOICE|kind:voice|...} and its @AUD GEN line)")
+    provider_voice = "mode0-edge-tts" if tts != "synthetic" else "mode0-synthetic"
+    vkey = cache.content_key(canonical_request(voice_take.gen.text), bp.ref_state(voice_take), provider_voice)
+    hit = store.lookup(vkey)
+    if hit:
+        art, meta = hit
+        syn = aligner.Synthesis(art, [aligner.Word(**w) for w in meta["words"]], meta["tts_mode"], meta["voice"], meta["duration_ms"])
+        note = meta.get("note", "")
+    else:
+        syn, note = speak(bp, work, tts, "voice")
+        store.store(vkey, syn.audio_path, {"words": [asdict(w) for w in syn.words], "tts_mode": syn.tts_mode, "voice": syn.voice,
+                                           "duration_ms": syn.duration_ms, "note": note, "provider": provider_voice})
+        syn.audio_path = store.lookup(vkey)[0]
+        store.stats.hits -= 1   # that lookup was ours, not a reuse
+    words = aligner.attach_slots(syn.words, bp.words())
+    tl = aligner.build_timeline(syn, words, bp.shots, bp.overlays, fps=int(bp.resolved_keys(cut_take).get("fps", 30)))
+    reused = S.version_with_key(vkey)
+    if reused:
+        voice_file = reused.file
+        parents.append(reused.id)
+        take_versions.append({"version": reused.id, "take": voice_take.id, "file": reused.file, "cache": "reused:" + reused.id})
+    else:
+        vid = S.next_take_id(n)
+        voice_file = "%s-voice%s" % (vid, os.path.splitext(syn.audio_path)[1])
+        shutil.copyfile(syn.audio_path, os.path.join(folder, voice_file))
+        j = _judge_for(bp, voice_take)
+        gen_line = with_path(voice_take.gen, "series/%s/%s" % (series_id, voice_file))
+        chain.seal(os.path.join(folder, voice_file), chain.payload_bytes(gen_line, j.lines()))
+        S.versions.append(series.Version(vid, "take", voice_file, gen_line, j, compositor.probe(os.path.join(folder, voice_file)),
+                                         take_id=voice_take.id, cache="hit" if hit else "miss", key=vkey))
+        parents.append(vid)
+        take_versions.append({"version": vid, "take": voice_take.id, "file": voice_file, "cache": "hit" if hit else "miss"})
+    tl["audio"] = voice_file
+    timeline_file = "timeline_v%d.json" % n
+    aligner.write_timeline(tl, os.path.join(folder, timeline_file))
+
+    # ---- the card takes: content key first, render only on a miss
+    card_takes = [t for t in bp.take_list() if t.kind == "card"]
+    provider_cards = "mode0-html-card" if cards == "playwright" and providers.playwright_available() else "mode0-pillow-card"
+    jobs, pending = [], []
+    for t in card_takes:
+        key = cache.content_key(canonical_request(t.gen.text), bp.ref_state(t), provider_cards)
+        reused = S.version_with_key(key)
+        if reused:
+            parents.append(reused.id)
+            take_files[t.id] = os.path.join(folder, reused.file)
+            take_versions.append({"version": reused.id, "take": t.id, "file": reused.file, "cache": "reused:" + reused.id})
+            store.stats.hits += 1
+            store.stats.hit_keys.append(key)
+            continue
+        got = store.lookup(key)
+        if got is None:
+            jobs.append(providers.CardJob(os.path.join(work, os.path.basename(t.gen.path)), t.meta.get("template", "hook_banner"), bp.resolved_keys(t), t.meta))
+        pending.append((t, key, got))
+    if jobs:
+        paths, provider_cards = providers.render_cards(jobs, prefer=cards)
+        for job, p in zip(jobs, paths):
+            t = next(x for x, k, g in pending if os.path.basename(x.gen.path) == os.path.basename(p) and g is None)
+            key = next(k for x, k, g in pending if x is t)
+            store.store(key, p, {"provider": provider_cards, "template": job.template})
+    for t, key, got in pending:
+        art, meta = store.lookup(key) if got is None else got
+        if got is None:
+            store.stats.hits -= 1
+        vid = S.next_take_id(n)
+        fname = "%s-%s" % (vid, os.path.basename(t.gen.path))
+        dst = os.path.join(folder, fname)
+        shutil.copyfile(art, dst)
+        j = _judge_for(bp, t)
+        gen_line = with_path(t.gen, "series/%s/%s" % (series_id, fname))
+        chain.seal(dst, chain.payload_bytes(gen_line, j.lines()))
+        S.versions.append(series.Version(vid, "take", fname, gen_line, j, compositor.probe(dst), take_id=t.id, cache="hit" if got else "miss", key=key))
+        parents.append(vid)
+        take_files[t.id] = dst
+        take_versions.append({"version": vid, "take": t.id, "file": fname, "cache": "hit" if got else "miss"})
+
+    # ---- the cut
+    keys = bp.resolved_keys(cut_take)
+    w, h = providers.size_of(keys)
+    fps = int(keys.get("fps", 30))
+    cut_id = "v%d" % n
+    cut_file = "%s-cut.mp4" % cut_id
+    regions = {e: p.body for e, p in bp.presets.items() if p.body}
+    compositor.assemble(tl, take_files, os.path.join(folder, voice_file), os.path.join(folder, cut_file), w, h, fps,
+                        keys.get("pal", ""), bgm_path=bgm, regions=regions, work_dir=work)
+    j = _judge_for(bp, cut_take)
+    gen_line = with_path(cut_take.gen, "series/%s/%s" % (series_id, cut_file))
+    chain.seal(os.path.join(folder, cut_file), chain.payload_bytes(gen_line, j.lines()))
+    delivered = compositor.probe(os.path.join(folder, cut_file))
+    cut = series.Version(cut_id, "cut", cut_file, gen_line, j, delivered, parents=parents, timeline_file=timeline_file, take_id=cut_take.id)
+    prev = S.cuts()[-1] if S.cuts() else None
+    if prev is not None:
+        cut.delta_keys = (prev.id,) + series.key_delta(_cut_keys(S, prev), _cut_keys(S, cut))
+        cut.delta_dims = (prev.id,) + series.dim_delta(prev.judge, cut.judge)
+    S.versions.append(cut)
+    S.save()
+    io.open(os.path.join(folder, "render_v%d.json" % n), "w", encoding="utf-8", newline="\n").write(
+        json.dumps({"takes": take_versions, "cache": store.stats.as_dict(), "tts_mode": syn.tts_mode, "note": note, "cards": provider_cards}, ensure_ascii=False, indent=1) + "\n")
+    code, out = (None, "")
+    if spec:
+        code, out = S.gate(spec)
+    return RenderResult(series_id, folder, cut_id, cut_file, timeline_file, tl["duration_ms"], syn.tts_mode, note, provider_cards, take_versions,
+                        store.stats.as_dict(), code, out, round(time.time() - t0, 1), delivered)
+
+
+def _cut_keys(S: series.Series, cut: series.Version) -> dict:
+    """take.key -> value for every parent take of a cut, plus the cut's own keys: what delta_vM_vN_keys compares."""
+    out = {}
+    for pid in cut.parents:
+        v = S.get(pid)
+        if v is None:
+            continue
+        g = canon.parse_gen(v.gen_line)
+        name = (v.take_id or pid).lstrip("@").lower()
+        for k, val in g.keys.items():
+            out["%s.%s" % (name, k)] = val
+    for k, val in canon.parse_gen(cut.gen_line).keys.items():
+        out["cut.%s" % k] = val
+    return out
+
+
+def fanout(blueprint_path: str, variants_path: str, series_id: str, **kw) -> list:
+    results = []
+    for v in blueprint.load_variants(variants_path):
+        results.append(render(blueprint_path, "%s-%s" % (series_id, v["id"]), variant=v, **kw))
+    return results
+
+
+# ------------------------------------------------------------------ evolve (DNA-3)
+_SHORTEN = re.compile(r"^((?:\S+\s+){1,4}\S+?)[,;:.!?]?(\s|$)")
+
+
+def shorten_hook(text: str) -> str:
+    """A shorter opening: the clause before the first comma, semicolon or colon when it has two words or more; else the
+    first four words; a hook that is already that short stays."""
+    m = re.match(r"^([^,;:]+)[,;:]\s+\S", text)
+    if m and len(m.group(1).split()) >= 2:
+        cut = m.group(1).strip()
+    else:
+        words = text.split()
+        if len(words) <= 4:
+            return text
+        cut = " ".join(words[:4]).rstrip(",;:")
+    return cut + ("." if not cut.endswith((".", "!", "?")) else "")
+
+
+def propose(bp: blueprint.Blueprint, why: str) -> tuple[blueprint.Blueprint, dict, str]:
+    """The next blueprint as explicit key moves from the owner's words: (new blueprint, moves, one sentence)."""
+    moves = series.propose_moves(why)
+    nb = blueprint.apply_variant(bp, {"id": "proposal"})
+    first_slot = next(iter(bp.slots()))
+    changed = {}
+    if "dlg" in moves or "txt" in moves:
+        new_hook = shorten_hook(bp.slots()[first_slot])
+        if new_hook != bp.slots()[first_slot]:
+            nb = blueprint.apply_variant(nb, {"id": "proposal", "slots": {first_slot: new_hook}})
+            changed["dlg"] = "the %s slot: %r -> %r" % (first_slot, bp.slots()[first_slot], new_hook)
+            hook_take = next((s.take for s in bp.shots if s.start_slot == first_slot), None)
+            if hook_take:
+                nb = blueprint.apply_variant(nb, {"id": "proposal", "takes": {hook_take: {"txt": new_hook}}})
+                changed["txt"] = "%s txt -> %r" % (hook_take, new_hook)
+    if "pal" in moves:
+        # what changes between versions goes on the GEN line, what stays constant in the preset (MEDIA-CHAIN RULE keys)
+        for t in list(nb.takes.values()):
+            cur = nb.resolved_keys(t).get("pal")
+            if cur is None or t.kind == "voice":
+                continue
+            if "high contrast" not in cur:
+                new = cur + ", high contrast, pure white type"
+                nb = blueprint.apply_variant(nb, {"id": "proposal", "takes": {t.id: {"pal": new}}})
+                changed["pal"] = "pal on every visual take -> %r" % new
+    # sed moves on every take whose request moved: a new run is a version, never the same GEN line twice; an unchanged
+    # take is not run again at all, its stored artifact is reused (MEDIA-CHAIN RULE dice, BOUNDARY never the same line twice)
+    moved = []
+    for t in list(nb.takes.values()):
+        if t.gen.keys == bp.takes[t.id].gen.keys and t.kind != "cut":
+            continue
+        sed = t.gen.keys.get("sed", "0")
+        new_sed = str(int(sed) + 1) if sed.isdigit() else "1"
+        nb = blueprint.apply_variant(nb, {"id": "proposal", "takes": {t.id: {"sed": new_sed}}})
+        moved.append(t.id)
+    changed["sed"] = "sed +1 on %s" % ", ".join(moved)
+    sentence = "v%s proposes: " % "next" + "; ".join("%s: %s" % (k, v) for k, v in changed.items())
+    return nb, changed, sentence
+
+
+def write_blueprint(nb: blueprint.Blueprint, bp_text: str, out_path: str) -> str:
+    """Rewrite the blueprint text with the proposal's presets, script and GEN lines in place (every other line as it was)."""
+    lines = bp_text.split("\n")
+    out = []
+    pending = None
+    for line in lines:
+        if line.startswith("::STATE{"):
+            ent = blueprint.split_fields(line[len("::STATE{"):-1], ",")[0]
+            if ent in nb.presets and nb.presets[ent].fields:
+                p = nb.presets[ent]
+                line = "::STATE{%s, %s}" % (ent, ", ".join("%s:%s" % (k, _state_val(v)) for k, v in p.fields.items()))
+        elif line.startswith("::FACT{script|"):
+            line = re.sub(r'value:".*?"\|conf', 'value:"%s"|conf' % nb.script.replace('"', "'"), line)
+        elif line.startswith("::FACT{") and "|id:@" in line:
+            pending = re.search(r"\|id:(@[A-Z0-9_]+)", line).group(1)
+        elif line.startswith("[GEN:") and pending:
+            t = nb.takes.get(pending)
+            if t:
+                line = t.gen.text
+            pending = None
+        out.append(line)
+    text = "\n".join(out)
+    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+    io.open(out_path, "w", encoding="utf-8", newline="\n").write(text)
+    return out_path
+
+
+def _state_val(v: str) -> str:
+    return '"%s"' % v if any(c in v for c in ", ") else v
+
+
+def evolve(series_folder: str, blueprint_path: str, cut_version: Optional[str] = None) -> dict:
+    """Read the owner's verdict on the latest (or named) cut; on a rejection write the lesson, propose the next blueprint
+    as key moves, and refuse the proposal (M6) when the ledger shows the same logic already failed."""
+    S = series.Series.load(series_folder)
+    cut = S.get(cut_version) if cut_version else (S.cuts()[-1] if S.cuts() else None)
+    if cut is None:
+        raise EngineError("no cut in the series")
+    if cut.what == "pending":
+        return {"mode": "M5", "sentence": "the owner has not answered %s yet; nothing to evolve from" % cut.id, "version": cut.id}
+    if cut.what == "approved":
+        return {"mode": "M1", "sentence": "%s is approved; the series stays open for the next ask" % cut.id, "version": cut.id}
+    bp = blueprint.parse(blueprint_path)
+    ledger = series.Ledger(os.path.join(series_folder, "dna3_lessons.jsonl"))
+    tried = _logic_keys(S, cut)
+    recorded = ledger.repeats(tried) or ledger.record(S.id, cut.id, cut.why, tried)
+    nb, moves, sentence = propose(bp, cut.why)
+    proposed = _logic_keys_from_blueprint(nb)
+    repeat = ledger.repeats(proposed)
+    if repeat:
+        vec, mode = series.route_repeat(cut.judge.vector)
+        return {"mode": mode, "aut": vec["aut"], "sentence": "the proposal repeats a recorded logical error (%s, %s); the owner decides" % (repeat["version"], repeat["logic"]),
+                "repeat_of": repeat, "version": cut.id, "lesson": recorded}
+    n = int(cut.id[1:]) + 1
+    out_path = os.path.join(series_folder, "proposals", "v%d.ilang.md" % n)
+    write_blueprint(nb, bp.text, out_path)
+    return {"mode": "M3", "sentence": sentence.replace("vnext", "v%d" % n), "moves": moves, "proposal": out_path, "version": cut.id, "lesson": recorded,
+            "run": "imt render %s --series-id %s" % (out_path, S.id)}
+
+
+def _logic_keys(S: series.Series, cut: series.Version) -> dict:
+    """The keys a rejected cut's logic rested on: the opening card's text and the grade of its preset, and the spoken hook."""
+    keys = {}
+    for pid in cut.parents:
+        v = S.get(pid)
+        if not v:
+            continue
+        g = canon.parse_gen(v.gen_line)
+        if v.take_id and "HOOK" in v.take_id:
+            keys["txt"] = g.keys.get("txt", "")
+            if "pal" in g.keys:
+                keys["pal"] = g.keys["pal"]
+        if g.target == "@AUD":
+            keys["dlg"] = g.keys.get("dlg", "")[:80]
+    if "pal" not in keys:
+        for line in S.presets:
+            m = re.search(r'pal:("[^"]*"|[^,}]+)', line)
+            if m:
+                keys["pal"] = canon.unquote(m.group(1))
+                break
+    return keys
+
+
+def _logic_keys_from_blueprint(bp: blueprint.Blueprint) -> dict:
+    keys = {}
+    hook = next((t for t in bp.take_list() if "HOOK" in t.id), None)
+    if hook:
+        keys["txt"] = hook.gen.keys.get("txt", "")
+        keys["pal"] = bp.resolved_keys(hook).get("pal", "")
+    voice = next((t for t in bp.take_list() if t.kind == "voice"), None)
+    if voice:
+        keys["dlg"] = voice.gen.keys.get("dlg", "")[:80]
+    if "pal" not in keys:
+        for p in bp.presets.values():
+            if "pal" in p.fields:
+                keys["pal"] = p.fields["pal"]
+                break
+    return keys

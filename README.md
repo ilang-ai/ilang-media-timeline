@@ -1,0 +1,65 @@
+# ilang-media-timeline
+
+Compiles a word-anchored iLang video blueprint into a reproducible vertical clip, and into 1-to-N variants, with every
+take and the cut sealed under Media-Chain 1.2 and the next version proposed from the owner's own verdict.
+
+- **The blueprint is iLang.** One `.ilang.md` that passes the canon grammar validator in strict mode: presets as `::STATE`
+  with the 20 media keys of SPEC-v4.1, the spoken script with slot cues `@{hook}...@{/hook}`, shot and overlay tracks as
+  `::LIST`, one `[GEN:...]` line per take, the perceived judgment vector. No key is added to the canon.
+- **Cuts land on words.** The timeline is computed from the millisecond boundaries of the spoken words (edge-tts word
+  boundaries, a sidecar, or faster-whisper), never typed in seconds. Change the script or the language and everything reflows.
+- **Takes are cached by content.** `sha256(GEN request + resolved preset + provider + schema)`; a variant that changes one
+  card reuses every other take and the record says how many.
+- **Provenance in the file.** Each take and the cut carry their GEN line and `::JUDGE{v5.0}` block: an iTXt chunk in a PNG,
+  a C2PA assertion when c2patool is present, else an XMP sidecar bound to the file's sha256. The mode is computed by the
+  frozen f_v5, never written by hand. The series document passes `tools/check_series.py`, the gate of the i-Lang/media-chain dataset.
+- **The owner's words are the record.** `imt verdict` writes them as typed; a rejection yields a reading the next verdict
+  settles; `imt evolve` proposes the next version as explicit key moves, keeps a one-sentence lesson per mistake
+  (`dna3_lessons.jsonl`) and refuses, at M6, a proposal that repeats a logic already found wrong.
+
+Clean room, MIT, Python 3.12+, standard library plus Pillow, edge-tts and Playwright; FFmpeg and ffprobe on the machine.
+
+## Install
+
+```
+python -m venv .venv && .venv/Scripts/pip install -e ".[test]"   # or .venv/bin/pip on Linux
+.venv/Scripts/python -m playwright install chromium
+```
+
+FFmpeg: `winget install Gyan.FFmpeg` (Windows) or your package manager. c2patool is optional (the XMP sidecar is the
+fallback). A read-only checkout of [ilang-ai/ilang-spec](https://github.com/ilang-ai/ilang-spec) is the `--spec`
+(or `IMT_SPEC`): the two validators and the gate read from it.
+
+## Use
+
+```
+imt init my-clip --id MY-CLIP-001
+imt check my-clip/blueprint.ilang.md
+imt render my-clip/blueprint.ilang.md --series-id MY-CLIP-001
+imt fanout my-clip/blueprint.ilang.md --variants my-clip/variants.json --series-id MY-CLIP-001
+imt inspect series/MY-CLIP-001
+imt verdict series/MY-CLIP-001 --version v1 --status rejected --why "Opening hook is too slow and caption contrast is weak"
+imt evolve series/MY-CLIP-001 --blueprint my-clip/blueprint.ilang.md
+imt render series/MY-CLIP-001/proposals/v2.ilang.md --series-id MY-CLIP-001
+imt gate series/MY-CLIP-001 --spec ../ilang-spec
+```
+
+`--tts auto|edge|synthetic` (auto falls back to a synthetic tone track and says so), `--cards playwright|pillow`,
+`--json` for the record. The demo in `examples/demo-vertical/` runs with no key and no account.
+
+## BYOK providers (Mode 1)
+
+A JSON manifest names external image, video or voice providers; headers take `${ENV:NAME}` and the key never leaves the
+environment; the body is a template over the GEN keys; the response names the path of the artifact (base64 or URL).
+See `providers.load_providers`. The core never depends on a vendor.
+
+## Layout
+
+`src/ilang_media_timeline/`: canon (f_v5 and the closed registries), blueprint, aligner, cache, providers, compositor,
+chain, series, engine, cli. `templates/` the HTML cards. `examples/demo-vertical/` the runnable demo. `tools/check_series.py`
+the dataset gate. `skills/ilang-media-timeline/SKILL.md` the agent skill.
+
+## Canon
+
+iLang is I Language, the native language of AI; in human terms, a protocol. Specification: [ilang-ai/ilang-spec](https://github.com/ilang-ai/ilang-spec).
+Media Chain 1.2: [ilang.ai/media-chain](https://ilang.ai/media-chain/) (DOI 10.5281/zenodo.24269385). MIT.
