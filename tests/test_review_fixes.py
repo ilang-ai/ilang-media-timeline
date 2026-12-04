@@ -388,3 +388,12 @@ def test_fanout_refuses_variants_that_share_a_folder(tmp_path):
 def test_demo_variant_label_matches_the_record():
     v = blueprint.load_variants(os.path.join(ROOT, "examples", "demo-vertical", "variants.json"))
     assert "re-synthesized" in v[0]["label"] and "three unchanged cards" in v[0]["label"]
+
+
+def test_the_gate_ships_inside_the_package_and_matches_the_repository_copy():
+    import ilang_media_timeline
+    packaged = os.path.join(os.path.dirname(ilang_media_timeline.__file__), "check_series.py")
+    assert os.path.isfile(packaged)
+    assert io.open(packaged, "rb").read() == io.open(os.path.join(ROOT, "tools", "check_series.py"), "rb").read()
+    src = io.open(os.path.join(ROOT, "src", "ilang_media_timeline", "series.py"), encoding="utf-8").read()
+    assert 'os.path.dirname(os.path.abspath(__file__)), "check_series.py"' in src and '"tools", "check_series.py"' not in src

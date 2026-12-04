@@ -243,14 +243,15 @@ class Series:
 
     # ------------------------------------------------ gates
     def gate(self, spec: str) -> tuple[int, str]:
-        """Grammar strict on the document, then tools/check_series.py on this folder; (exit code, output)."""
+        """Grammar strict on the document, then check_series.py (the dataset gate, the copy shipped in this package, byte for byte
+        tools/check_series.py of the repository) on this folder; (exit code, output)."""
         out = []
         r = subprocess.run([sys.executable, "-X", "utf8", os.path.join(spec, "ilang_grammar_validator.py"), "--lint", self.doc_path, "--strict"],
                            capture_output=True, text=True, encoding="utf-8", errors="replace")
         out.append(r.stdout.strip().splitlines()[-1] if r.stdout.strip() else r.stderr.strip())
         if r.returncode != 0:
             return r.returncode, "\n".join(out)
-        gate = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "tools", "check_series.py")
+        gate = os.path.join(os.path.dirname(os.path.abspath(__file__)), "check_series.py")   # the dataset gate, shipped inside the package
         root = os.path.dirname(os.path.dirname(os.path.abspath(self.folder)))
         rel = os.path.relpath(os.path.abspath(self.folder), root)
         r2 = subprocess.run([sys.executable, "-X", "utf8", gate, "--spec", spec, "--root", root, "--only", rel],

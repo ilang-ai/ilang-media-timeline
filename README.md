@@ -81,6 +81,16 @@ the dataset gate; `tools/acceptance.py` the book's A1-A9 run. `skills/ilang-medi
 iLang is I Language, the native language of AI; in human terms, a protocol. Specification: [ilang-ai/ilang-spec](https://github.com/ilang-ai/ilang-spec).
 Media Chain 1.2: [ilang.ai/media-chain](https://ilang.ai/media-chain/) (DOI 10.5281/zenodo.24269385). MIT.
 
+## Install from the repository
+
+```
+pip install "git+https://github.com/ilang-ai/ilang-media-timeline@v0.1.1"
+```
+
+The dataset gate (`check_series.py`) ships inside the package, so an installed `imt` gates a series with only `--spec`
+pointing at a folder that holds `ilang_grammar_validator.py` and `ilang_judge_validator.py` (an ilang-spec checkout, or the
+`tools/` folder of the iLang DSH kit).
+
 ## Citation
 
-[CITATION.cff](CITATION.cff); Zenodo archives each release. Concept DOI [10.5281/zenodo.24807369](https://doi.org/10.5281/zenodo.24807369) (all versions); 0.1.0 is [10.5281/zenodo.24807370](https://doi.org/10.5281/zenodo.24807370).
+[CITATION.cff](CITATION.cff); Zenodo archives each release. Concept DOI [10.5281/zenodo.24807369](https://doi.org/10.5281/zenodo.24807369) (all versions); 0.1.0 is [10.5281/zenodo.24807370](https://doi.org/10.5281/zenodo.24807370); later versions are listed under the concept DOI.
