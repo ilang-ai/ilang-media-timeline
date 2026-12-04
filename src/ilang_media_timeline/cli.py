@@ -3,6 +3,7 @@
   imt init <dir> --id <ID>                      a blueprint folder from the demo, with a new ID
   imt check <blueprint.ilang.md>                grammar strict (canon validator), closed keys, slots, tracks, judge
   imt render <blueprint> --series-id <ID>       speak, cut on the words, render, seal, write the series, gate
+      --tts auto|tencent|openai|edge|synthetic    auto: a vendor whose key is in the environment, else edge-tts, else synthetic
   imt fanout <blueprint> --variants v.json --series-id <ID>
   imt inspect <series folder>                   read every chain back, byte for byte
   imt verdict <series folder> --version v1 --status rejected --why "..."
@@ -15,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -51,12 +53,12 @@ def emit(args, record: dict, text: str) -> None:
 
 def cmd_init(a):
     from . import providers
-    src = providers.DEMO
+    src = providers.DEMOS[getattr(a, "demo", "en")]
     os.makedirs(a.dir, exist_ok=True)
     for f in ("blueprint.ilang.md", "variants.json"):
         shutil.copyfile(os.path.join(src, f), os.path.join(a.dir, f))
     p = os.path.join(a.dir, "blueprint.ilang.md")
-    text = open(p, encoding="utf-8").read().replace("[ID:DEMO-VERTICAL-001]", "[ID:%s]" % a.id)
+    text = re.sub(r"\[ID:[^\]]+\]", "[ID:%s]" % a.id, open(p, encoding="utf-8").read(), count=1)
     open(p, "w", encoding="utf-8", newline="\n").write(text)
     emit(a, {"dir": a.dir, "files": ["blueprint.ilang.md", "variants.json"]}, "blueprint folder %s (edit blueprint.ilang.md; imt check it)" % a.dir)
     return 0
@@ -89,7 +91,8 @@ def cmd_render(a):
         print("render failed: %s" % e, file=sys.stderr)
         return 2
     lines = ["%s/%s: %s, %d ms, tts %s%s, cards %s%s, cache hits %d misses %d, %.1fs" % (
-        r.folder, r.cut_file, r.cut_version, r.duration_ms, r.tts_mode, (" (%s)" % r.tts_note) if r.tts_note else "", r.card_provider,
+        r.folder, r.cut_file, r.cut_version, r.duration_ms, r.tts_mode + ("" if r.tts_timing == "native" else " (word times by %s)" % r.tts_timing),
+        (" (%s)" % r.tts_note) if r.tts_note else "", r.card_provider,
         (" (%s)" % r.card_note) if r.card_note else "", r.cache["cache_hits"], r.cache["cache_misses"], r.seconds)]
     lines += ["  %s %s %s %s" % (t["version"], t["take"], t["file"], t["cache"]) for t in r.take_versions]
     lines.append("  delivered: %s" % json.dumps(r.delivered))
@@ -183,11 +186,13 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     _add = sub.add_parser
     sub.add_parser = lambda name, **kw: _add(name, parents=[common], **kw)
-    p = sub.add_parser("init"); p.add_argument("dir"); p.add_argument("--id", required=True); p.set_defaults(fn=cmd_init)
+    p = sub.add_parser("init"); p.add_argument("dir"); p.add_argument("--id", required=True)
+    p.add_argument("--demo", choices=["en", "zh"], default="en", help="which demo blueprint to start from"); p.set_defaults(fn=cmd_init)
     p = sub.add_parser("check"); p.add_argument("blueprint"); p.add_argument("--spec", default=default_spec()); p.set_defaults(fn=cmd_check)
     for name, fn in (("render", cmd_render), ("fanout", cmd_fanout)):
         p = sub.add_parser(name); p.add_argument("blueprint"); p.add_argument("--series-id", required=True); p.add_argument("--root", default="series")
-        p.add_argument("--spec", default=default_spec()); p.add_argument("--tts", choices=["auto", "edge", "synthetic"], default="auto")
+        p.add_argument("--spec", default=default_spec()); p.add_argument("--tts", choices=["auto", "tencent", "openai", "edge", "synthetic"], default="auto",
+                                                              help="auto: a vendor whose key is in the environment (tencent, then openai), else edge-tts, else synthetic")
         p.add_argument("--cards", choices=["playwright", "pillow"], default="playwright"); p.add_argument("--cache", default=engine.DEFAULT_CACHE)
         p.add_argument("--bgm", default=None)
         if name == "fanout":

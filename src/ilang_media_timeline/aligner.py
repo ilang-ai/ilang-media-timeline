@@ -38,9 +38,10 @@ class Word:
 class Synthesis:
     audio_path: str
     words: list
-    tts_mode: str           # edge-tts | synthetic | sidecar | faster-whisper
+    tts_mode: str           # edge-tts | synthetic | tencent | openai | sidecar | faster-whisper
     voice: str
     duration_ms: int
+    timing: str = "native"  # where the word times came from: native (the synthesizer's own boundaries) or whisper-1
 
 
 def norm(w: str) -> str:
@@ -148,8 +149,8 @@ def attach_slots(words: list, script_words: list) -> list:
     for w in words:
         target = norm(w.text)
         slot = toks[min(j, n - 1)][1] if n else None
-        if not target:
-            out.append(Word(w.index, w.text, w.start_ms, w.end_ms, slot))
+        if not target:                                              # punctuation spoken as a pause belongs to the word before it
+            out.append(Word(w.index, w.text, w.start_ms, w.end_ms, out[-1].slot if out else slot))
             continue
         matched = False
         if part and j < n:

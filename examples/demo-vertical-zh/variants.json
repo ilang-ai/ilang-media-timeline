@@ -1,0 +1,34 @@
+{
+  "variants": [
+    {
+      "id": "variant-a",
+      "label": "换开场句；语音重合成，三张没变的卡来自缓存",
+      "slots": {
+        "hook": "一个大脑，所有工具。"
+      },
+      "takes": {
+        "@TAKE_HOOK": {
+          "txt": "一个大脑，所有工具。"
+        }
+      }
+    },
+    {
+      "id": "variant-en",
+      "label": "英文版；整条时间轴按英文词边界重排",
+      "lang": "en",
+      "voice": "en-US-GuyNeural",
+      "script": "@{hook}Three tools, one brain.@{/hook} @{tiers}Most agents forget you the moment the window closes. Some remember one session. One remembers you where you hold the memory.@{/tiers} @{cta}iLang keeps the memory where you hold it.@{/cta}",
+      "takes": {
+        "@TAKE_HOOK": {
+          "txt": "Three tools, one brain."
+        },
+        "@TAKE_TIERS": {
+          "txt": "Who remembers you?"
+        },
+        "@TAKE_CTA": {
+          "txt": "iLang keeps the memory where you hold it."
+        }
+      }
+    }
+  ]
+}

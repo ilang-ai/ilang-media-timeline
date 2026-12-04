@@ -76,6 +76,7 @@ class Version:
     blueprint: Optional[str] = None      # cut: the blueprint file it was rendered from (evolve starts there)
     variant: Optional[dict] = None       # cut: the fanout variant applied to that file, when there was one
     earlier: list = field(default_factory=list)   # (what, why) of every earlier answer on this version (pending with a change), kept as typed
+    timing: Optional[str] = None         # voice take: where the word times came from (native | whisper-1)
 
     def payload(self) -> bytes:
         return chain.payload_bytes(self.gen_line, self.judge.lines())
@@ -138,7 +139,8 @@ class Series:
             if v.kind == "cut":
                 L.append("::FACT{%s_parents|takes:%s|timeline:%s|by:agent|conf:confirmed}" % (v.id, ";".join(v.parents) or "none", v.timeline_file or "none"))
             if v.tts:
-                L.append("::FACT{%s_voice|tts:%s%s|by:agent|conf:confirmed}" % (v.id, plain(v.tts), "|note:a_tone_track_not_speech" if v.tts == "synthetic" else ""))
+                L.append("::FACT{%s_voice|tts:%s%s%s|by:agent|conf:confirmed}" % (v.id, plain(v.tts), "|note:a_tone_track_not_speech" if v.tts == "synthetic" else "",
+                                                                             ("|timing:" + plain(v.timing)) if v.timing and v.timing != "native" else ""))
             if v.delta_keys:
                 L.append("::FACT{delta_%s_%s_keys|from:%s|to:%s|by:agent|conf:confirmed}" % (v.delta_keys[0], v.id, v.delta_keys[1], v.delta_keys[2]))
                 L.append("::FACT{delta_%s_%s_dims|from:%s|to:%s|by:agent|conf:confirmed}" % (v.delta_dims[0], v.id, v.delta_dims[1], v.delta_dims[2]))
@@ -173,7 +175,7 @@ class Series:
                               "what": v.what, "why": v.why, "date": v.date, "parents": v.parents, "timeline_file": v.timeline_file,
                               "delta_keys": v.delta_keys, "delta_dims": v.delta_dims, "reading": v.reading, "settle": v.settle,
                               "take_id": v.take_id, "cache": v.cache, "key": v.key, "tts": v.tts, "blueprint": v.blueprint, "variant": v.variant,
-                              "earlier": [list(x) for x in v.earlier]}
+                              "earlier": [list(x) for x in v.earlier], "timing": v.timing}
                              for v in self.versions]}
 
     @classmethod
@@ -195,7 +197,8 @@ class Series:
             s.versions.append(Version(v["id"], v["kind"], v["file"], v["gen_line"], j, v["delivered"], v["what"], v["why"], v["date"], v["parents"],
                                       v["timeline_file"], tuple(v["delta_keys"]) if v["delta_keys"] else None, tuple(v["delta_dims"]) if v["delta_dims"] else None,
                                       v["reading"], tuple(v["settle"]) if v["settle"] else None, v.get("take_id"), v.get("cache"), v.get("key"),
-                                      v.get("tts"), v.get("blueprint"), v.get("variant"), [tuple(x) for x in (v.get("earlier") or [])]))
+                                      v.get("tts"), v.get("blueprint"), v.get("variant"), [tuple(x) for x in (v.get("earlier") or [])],
+                                      timing=v.get("timing")))
         return s
 
     @classmethod

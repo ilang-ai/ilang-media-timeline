@@ -84,12 +84,30 @@ Media Chain 1.2: [ilang.ai/media-chain](https://ilang.ai/media-chain/) (DOI 10.5
 ## Install from the repository
 
 ```
-pip install "git+https://github.com/ilang-ai/ilang-media-timeline@v0.1.1"
+pip install "git+https://github.com/ilang-ai/ilang-media-timeline@v0.2.0"
 ```
 
 The dataset gate (`check_series.py`) ships inside the package, so an installed `imt` gates a series with only `--spec`
 pointing at a folder that holds `ilang_grammar_validator.py` and `ilang_judge_validator.py` (an ilang-spec checkout, or the
 `tools/` folder of the iLang DSH kit).
+
+## Voices
+
+`--tts auto` (the default) takes a vendor whose key is in the environment, then edge-tts, then the synthetic tone track;
+every step down is written into the record and the series document. A named provider never falls back: its failure is
+the error, in the vendor's words.
+
+| `--tts` | needs | word times | voice in the blueprint (`sbj` of the voice preset) |
+|---|---|---|---|
+| `edge` | nothing | native (WordBoundary) | an edge-tts name such as `zh-CN-XiaoxiaoNeural`; another name takes the default for the language |
+| `tencent` | `TENCENTCLOUD_SECRET_ID`, `TENCENTCLOUD_SECRET_KEY` | native (TextToVoice with EnableSubtitle, per character or word) | the VoiceType number, e.g. `101001`; another name takes 101001 (zh) or 101050 (en) |
+| `openai` | `OPENAI_API_KEY` | whisper-1 (one transcription after gpt-4o-mini-tts, a second paid call) | an OpenAI voice name such as `alloy`; another name takes alloy |
+| `synthetic` | nothing | computed | a tone burst per word, never presented as speech |
+
+Keys are read from the environment and written nowhere; the record (`render_vN.json`) keeps `tts_mode`, `tts_voice`,
+`tts_timing` and `tts_chars`, the series document's voice FACT keeps the mode and, when the times came from a
+transcription, `timing:whisper-1`. `imt init <dir> --id <ID> --demo zh` starts from the Chinese demo; cards and captions
+pick a CJK-capable font the platform ships (Microsoft YaHei, PingFang, Noto Sans CJK) and captions wrap by character.
 
 ## Citation
 

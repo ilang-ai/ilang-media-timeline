@@ -22,7 +22,22 @@ from typing import Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATES = os.path.join(HERE, "templates")                 # shipped inside the package (a wheel install keeps them)
-DEMO = os.path.join(HERE, "demo", "demo-vertical")            # the runnable demo, the same bytes as examples/demo-vertical
+DEMO = os.path.join(HERE, "demo", "demo-vertical")
+DEMOS = {"en": DEMO, "zh": os.path.join(HERE, "demo", "demo-vertical-zh")}
+_CJK = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")
+CJK_FONT_FILES = ("C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/msyhbd.ttc", "C:/Windows/Fonts/simhei.ttf", "/System/Library/Fonts/PingFang.ttc",
+                  "/System/Library/Fonts/STHeiti Light.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                  "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc", "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+                  "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf")
+
+
+def has_cjk(text: str) -> bool:
+    return bool(_CJK.search(text or ""))
+
+
+def cjk_font_file():
+    """The first installed font file that draws CJK text, or None (then Pillow's default font draws boxes and the note says so)."""
+    return next((p for p in CJK_FONT_FILES if os.path.isfile(p)), None)            # the runnable demo, the same bytes as examples/demo-vertical
 _HEX = re.compile(r"#[0-9a-fA-F]{6}\b")
 
 
@@ -133,11 +148,9 @@ def render_card_pillow(job: CardJob) -> str:
     d = ImageDraw.Draw(im)
     title = html.unescape(v["txt"])
     size = max(24, int(min(w, h) / 12))
-    try:
-        font = ImageFont.load_default(size=size)
-        small = ImageFont.load_default(size=max(18, size * 2 // 3))
-    except TypeError:                                 # Pillow < 10.1
-        font = small = ImageFont.load_default()
+    all_text = title + " " + str(job.meta.get("items", ""))
+    font = _font(size, all_text)
+    small = _font(max(18, size * 2 // 3), all_text)
     if job.template == "badge":
         d.rounded_rectangle([0, 0, w - 1, h - 1], radius=h // 4, fill=accent)
         d.text((w // 2, h // 2), title, fill=(0, 0, 0, 255), font=small, anchor="mm")
@@ -155,7 +168,22 @@ def render_card_pillow(job: CardJob) -> str:
     return job.out_path
 
 
+def _font(size: int, text: str):
+    from PIL import ImageFont
+    if has_cjk(text):
+        p = cjk_font_file()
+        if p:
+            return ImageFont.truetype(p, size)
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:                                 # Pillow < 10.1
+        return ImageFont.load_default()
+
+
 def _wrap(text: str, width: int) -> list:
+    if has_cjk(text) and " " not in text.strip():      # CJK text carries no spaces: wrap by characters, a CJK glyph is two columns wide
+        n = max(4, width // 2)
+        return [text[i:i + n] for i in range(0, len(text), n)] or [""]
     words, lines, cur = text.split(), [], ""
     for w in words:
         if len(cur) + len(w) + 1 > width and cur:

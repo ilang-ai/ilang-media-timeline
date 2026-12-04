@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from typing import Optional
 
 from . import providers
@@ -61,6 +62,13 @@ def _ass_time(ms: int) -> str:
     return "%d:%02d:%02d.%02d" % (h, m, s, c)
 
 
+def caption_font(timeline: dict) -> str:
+    """Arial, or a CJK family the platform ships when any caption word is CJK (libass falls back by family name)."""
+    if any(providers.has_cjk(w.get("text", "")) for w in timeline.get("words", [])):
+        return {"win32": "Microsoft YaHei", "darwin": "PingFang SC"}.get(sys.platform, "Noto Sans CJK SC")
+    return "Arial"
+
+
 def ass_karaoke(timeline: dict, width: int, height: int, pal: str = "", font: str = "Arial", size: Optional[int] = None) -> str:
     """One Dialogue per karaoke line (one per slot), each word a \\k span of its own duration in centiseconds.
     Sung words take PrimaryColour (the accent), unsung SecondaryColour (white); bottom third, centred."""
@@ -73,17 +81,26 @@ def ass_karaoke(timeline: dict, width: int, height: int, pal: str = "", font: st
            "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
            "Style: Karaoke,%s,%d,%s,%s,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,1,2,%d,%d,%d,1" % (font, size, bgr(p["accent"]), bgr(p["fg"]), int(width * 0.06), int(width * 0.06), int(height * 0.12)),
            "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"]
+    max_cols = max(6, int((width - 2 * int(width * 0.06)) / size))   # CJK glyphs are about one em wide: wrap by hand, libass cannot break a run without spaces
     for line in timeline.get("karaoke", []):
         words = line["words"]
         if not words:
             continue
         start, end = line["start_ms"], line["end_ms"]
-        parts, t = [], start
+        cjk_line = any(providers.has_cjk(w["text"]) for w in words)
+        parts, t, col = [], start, 0.0
         for w in words:
             lead = w["start_ms"] - t
             if lead > 0:
                 parts.append("{\\k%d}" % int(round(lead / 10)))
-            parts.append("{\\k%d}%s " % (max(1, int(round((w["end_ms"] - w["start_ms"]) / 10))), w["text"].replace("{", "(").replace("}", ")")))
+            text = w["text"].replace("{", "(").replace("}", ")")
+            sep = "" if providers.has_cjk(text) else " "          # CJK runs on without spaces between its words
+            cols = sum(1.0 if providers.has_cjk(c) else 0.6 for c in text) + (0.3 if sep else 0)
+            if cjk_line and col > 0 and col + cols > max_cols:
+                parts.append("\\N")
+                col = 0.0
+            col += cols
+            parts.append("{\\k%d}%s%s" % (max(1, int(round((w["end_ms"] - w["start_ms"]) / 10))), text, sep))
             t = w["end_ms"]
         out.append("Dialogue: 0,%s,%s,Karaoke,,0,0,0,,%s" % (_ass_time(start), _ass_time(end), "".join(parts).rstrip()))
     return "\n".join(out) + "\n"
@@ -144,7 +161,7 @@ def assemble(timeline: dict, takes: dict, voice_path: str, out_path: str, width:
     dur_s = timeline["duration_ms"] / 1000.0
     bg = background_png(os.path.join(work, "_bg.png"), width, height, pal)
     ass_path = os.path.join(work, "_captions.ass")
-    io.open(ass_path, "w", encoding="utf-8", newline="\n").write(ass_karaoke(timeline, width, height, pal))
+    io.open(ass_path, "w", encoding="utf-8", newline="\n").write(ass_karaoke(timeline, width, height, pal, font=caption_font(timeline)))
     inputs = ["-loop", "1", "-framerate", str(fps), "-t", "%.3f" % dur_s, "-i", bg]
     layers = []
     idx = 1

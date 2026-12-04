@@ -21,7 +21,7 @@ import time
 from dataclasses import dataclass, field, asdict
 from typing import Optional
 
-from . import aligner, blueprint, cache, canon, chain, compositor, providers, series
+from . import aligner, blueprint, cache, canon, chain, compositor, providers, series, voices
 
 DEFAULT_CACHE = ".imt-cache"
 
@@ -49,6 +49,7 @@ class RenderResult:
     delivered: dict
     chain: dict                     # {"c2patool": present?, "cut": "xmp-sidecar"}: how the chains were sealed, said in every output
     card_note: str                  # the card renderer's own note (a fallback to Pillow), apart from the voice note
+    tts_timing: str                 # native (the synthesizer's own word boundaries) or whisper-1 (a transcription, said in the record)
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -97,20 +98,49 @@ def card_key(bp: blueprint.Blueprint, t: blueprint.Take, provider: str) -> str:
     return cache.content_key(canonical_request(t.gen.text), state, provider)
 
 
+MODE1_ORDER = ("tencent", "openai")      # vendors tried under --tts auto when the environment holds their key, in this order
+
+
+def expected_tts_mode(tts: str) -> str:
+    """The tts_mode a request is expected to produce (the cache key is computed under it before anything is spoken)."""
+    if tts == "auto":
+        return next((p for p in MODE1_ORDER if voices.keys_present(p)), "edge-tts")
+    return {"edge": "edge-tts"}.get(tts, tts)
+
+
 def speak(bp: blueprint.Blueprint, out_dir: str, tts: str, basename: str) -> tuple[aligner.Synthesis, str]:
-    """(synthesis, note). tts: edge | synthetic | auto (edge, then the synthetic fallback, said so)."""
-    text = bp.spoken_text()
-    voice = bp.voice() or "en-US-GuyNeural"
-    if tts in ("edge", "auto"):
+    """(synthesis, note). tts: auto | tencent | openai | edge | synthetic.
+    auto: a vendor the environment holds a key for (tencent, then openai), then edge-tts, then the synthetic fallback;
+    every step down is written into the note (DNA-2). A named provider never falls back: its failure is the error, with
+    the vendor's words."""
+    text, voice, lang = bp.spoken_text(), bp.voice(), bp.lang
+    mp3 = os.path.join(out_dir, basename + ".mp3")
+
+    def attempt(p: str) -> tuple[aligner.Synthesis, str]:
+        if p == "tencent":
+            return voices.synthesize_tencent(text, voice, mp3, lang=lang)
+        if p == "openai":
+            return voices.synthesize_openai(text, voice, mp3)
+        if p == "edge":
+            ev, note = voices.edge_voice(voice, lang)
+            return aligner.synthesize_edge(text, ev, mp3), note
+        return aligner.synthesize_synthetic(text, os.path.join(out_dir, basename + ".wav"), voice="synthetic"), \
+            "synthetic tone-burst audio by request (--tts synthetic); not speech"
+
+    if tts != "auto":
         try:
-            return aligner.synthesize_edge(text, voice, os.path.join(out_dir, basename + ".mp3")), ""
+            return attempt(tts)
         except RuntimeError as e:
-            if tts == "edge":
-                raise EngineError(str(e))
-            note = "edge-tts unavailable (%s); synthetic tone-burst audio stands in, tts_mode synthetic" % str(e)[:160]
-    else:
-        note = "synthetic tone-burst audio by request (--tts synthetic); not speech"
-    return aligner.synthesize_synthetic(text, os.path.join(out_dir, basename + ".wav"), voice="synthetic"), note
+            raise EngineError(str(e))
+    notes = []
+    for p in [p for p in MODE1_ORDER if voices.keys_present(p)] + ["edge"]:
+        try:
+            syn, note = attempt(p)
+            return syn, "; ".join(x for x in notes + [note] if x)
+        except RuntimeError as e:
+            notes.append("%s unavailable (%s)" % ("edge-tts" if p == "edge" else p, str(e)[:160]))
+    syn, _ = attempt("synthetic")
+    return syn, "; ".join(notes + ["synthetic tone-burst audio stands in, tts_mode synthetic"])
 
 
 def render(blueprint_path: str, series_id: str, root: str = "series", spec: Optional[str] = None, variant: Optional[dict] = None,
@@ -172,21 +202,21 @@ def _render(bp, blueprint_path, S, n, folder, root, series_id, spec, tts, cards,
     if voice_take is None:
         raise EngineError("no voice take (::FACT{voice|id:@TAKE_VOICE|kind:voice|...} and its @AUD GEN line)")
     req, ref = canonical_request(voice_take.gen.text), bp.ref_state(voice_take)
-    provider_voice = "mode0-synthetic" if tts == "synthetic" else "mode0-edge-tts"
+    provider_voice = voices.provider_id(expected_tts_mode(tts))
     vkey = cache.content_key(req, ref, provider_voice)
     hit = store.lookup(vkey)
     if hit:
         art, meta = hit
-        syn = aligner.Synthesis(art, [aligner.Word(**w) for w in meta["words"]], meta["tts_mode"], meta["voice"], meta["duration_ms"])
+        syn = aligner.Synthesis(art, [aligner.Word(**w) for w in meta["words"]], meta["tts_mode"], meta["voice"], meta["duration_ms"], meta.get("timing", "native"))
         note = ("" if syn.tts_mode == "edge-tts" else "synthetic tone-burst audio by request (--tts synthetic); not speech" if tts == "synthetic"
                 else meta.get("note", ""))      # what this run asked for, not what the run that stored it was told
     else:
         syn, note = speak(bp, work, tts, "voice")
-        actual = "mode0-" + syn.tts_mode
-        if actual != provider_voice:                 # the fallback is stored under its own name, never as the edge-tts result
+        actual = voices.provider_id(syn.tts_mode)
+        if actual != provider_voice:                 # a fallback is stored under its own name, never as the result of what was asked for
             vkey = cache.content_key(req, ref, actual)
         store.store(vkey, syn.audio_path, {"words": [asdict(w) for w in syn.words], "tts_mode": syn.tts_mode, "voice": syn.voice,
-                                           "duration_ms": syn.duration_ms, "note": note, "provider": actual})
+                                           "duration_ms": syn.duration_ms, "note": note, "provider": actual, "timing": syn.timing})
         syn.audio_path = store.peek(vkey)[0]
     words = aligner.attach_slots(syn.words, bp.words())
     tl = aligner.build_timeline(syn, words, bp.shots, bp.overlays, fps=int(bp.resolved_keys(cut_take).get("fps", 30)))
@@ -203,7 +233,7 @@ def _render(bp, blueprint_path, S, n, folder, root, series_id, spec, tts, cards,
         gen_line = with_path(voice_take.gen, "%s/%s" % (prefix, voice_file))
         chain.seal(os.path.join(folder, voice_file), chain.payload_bytes(gen_line, j.lines()))
         S.versions.append(series.Version(vid, "take", voice_file, gen_line, j, compositor.probe(os.path.join(folder, voice_file)),
-                                         take_id=voice_take.id, cache="hit" if hit else "miss", key=vkey, tts=syn.tts_mode))
+                                         take_id=voice_take.id, cache="hit" if hit else "miss", key=vkey, tts=syn.tts_mode, timing=syn.timing))
         parents.append(vid)
         take_versions.append({"version": vid, "take": voice_take.id, "file": voice_file, "cache": "hit" if hit else "miss"})
     tl["audio"] = voice_file
@@ -279,12 +309,13 @@ def _render(bp, blueprint_path, S, n, folder, root, series_id, spec, tts, cards,
     io.open(os.path.join(folder, "render_v%d.json" % n), "w", encoding="utf-8", newline="\n").write(
         json.dumps({"cut": cut_id, "duration_ms": tl["duration_ms"], "takes": take_versions, "cache": store.stats.as_dict(), "tts_mode": syn.tts_mode,
                     "note": notes, "tts_note": note, "card_note": card_note, "cards": provider_cards, "blueprint": cut.blueprint,
-                    "chain": chain_info}, ensure_ascii=False, indent=1) + "\n")
+                    "chain": chain_info, "tts_timing": syn.timing, "tts_voice": syn.voice, "tts_chars": len(bp.spoken_text())},
+                   ensure_ascii=False, indent=1) + "\n")
     code, out = (None, "")
     if spec:
         code, out = S.gate(spec)
     return RenderResult(series_id, folder, cut_id, cut_file, timeline_file, tl["duration_ms"], syn.tts_mode, note, provider_cards, take_versions,
-                        store.stats.as_dict(), code, out, round(time.time() - t0, 1), delivered, chain_info, card_note)
+                        store.stats.as_dict(), code, out, round(time.time() - t0, 1), delivered, chain_info, card_note, syn.timing)
 
 
 def _cut_keys(S: series.Series, cut: series.Version) -> dict:

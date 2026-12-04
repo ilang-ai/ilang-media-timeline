@@ -10,7 +10,7 @@ authors:
 repository-code: "https://github.com/ilang-ai/ilang-media-timeline"
 url: "https://ilang.ai/spec/"
 license: MIT
-version: "0.1.1"
+version: "0.2.0"
 date-released: "2026-12-04"
 keywords:
   - iLang

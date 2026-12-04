@@ -20,7 +20,9 @@ whole timeline. Every take and the cut leave their file with the request and the
 3. `imt check <dir>/blueprint.ilang.md` until the canon validator reports 0 errors in strict mode and the checks report 0 findings.
 4. `imt render <dir>/blueprint.ilang.md --series-id <ID>` makes series/<ID>/: the takes, `v1-cut.mp4`, `timeline_v1.json`,
    `<ID>.ilang.md` and runs the gate. Mode 0 needs no key: edge-tts, Playwright cards, FFmpeg. Without network the voice is
-   a synthetic tone track, the record and the series document say so; never present it as speech. Without c2patool the
+   a synthetic tone track, the record and the series document say so; never present it as speech. When the environment
+   holds `TENCENTCLOUD_SECRET_ID`/`TENCENTCLOUD_SECRET_KEY` or `OPENAI_API_KEY`, `--tts auto` uses that vendor first
+   (tencent, then openai) and the record names it; `--tts tencent|openai` asks for one and never falls back. Without c2patool the
    audio chains and the cut's chain are XMP sidecars and unsigned; say so when it matters. A `kind:image` or `kind:video`
    take is refused by `imt render` (Mode 1 providers are a library contract, not a CLI path yet).
 5. `imt fanout ... --variants variants.json --series-id <ID>` renders each variant into its own series; unchanged takes come
