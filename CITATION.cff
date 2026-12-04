@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "ilang-media-timeline: a word-anchored video timeline engine for iLang blueprints"
+type: software
+authors:
+  - given-names: "Long Quan"
+    family-names: "Zhu"
+    orcid: "https://orcid.org/0009-0004-4540-8082"
+    affiliation: "iLang Inc."
+repository-code: "https://github.com/ilang-ai/ilang-media-timeline"
+url: "https://ilang.ai/spec/"
+license: MIT
+version: "0.1.0"
+date-released: "2026-12-03"
+keywords:
+  - iLang
+  - video generation
+  - timeline
+  - word alignment
+  - provenance
+  - AI agents
