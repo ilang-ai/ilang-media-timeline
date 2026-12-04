@@ -21,7 +21,7 @@ import shutil
 import subprocess
 import sys
 
-from . import blueprint, chain, compositor, engine, series
+from . import blueprint, chain, compositor, engine, series, sheet
 
 FAILURES = (engine.EngineError, compositor.ToolMissing, series.SeriesError, chain.ChainError, blueprint.BlueprintError, RuntimeError, ValueError, OSError,
             KeyError, StopIteration, subprocess.TimeoutExpired)
@@ -74,7 +74,7 @@ def cmd_check(a):
         findings = blueprint.check(bp)
         from . import canon
         j = canon.judge(bp.judge_vector, bp.judge_conf, bp.judge_reason)
-        judge = "judge_default: f_v5 -> %s, S=%.2f" % (j.mode, j.score())
+        judge = "judge_default: f_v5 -> %s, S=%.2f; claims: %d" % (j.mode, j.score(), len(bp.claims))
     except Exception as e:                           # noqa: BLE001 - every parse failure is a finding
         findings, judge = [str(e)], "judge: not computed"
     ok = r.returncode == 0 and not findings
@@ -97,6 +97,7 @@ def cmd_render(a):
     lines += ["  %s %s %s %s" % (t["version"], t["take"], t["file"], t["cache"]) for t in r.take_versions]
     lines.append("  delivered: %s" % json.dumps(r.delivered))
     lines.append("  chain: %s" % chain_sentence(r.chain))
+    lines.append("  opening: first word at %d ms; claims: %d" % (r.first_word_ms, r.claims))
     if r.gate_exit is not None:
         lines.append("  gate exit %d: %s" % (r.gate_exit, r.gate_output.replace("\n", " | ")))
     emit(a, r.as_dict(), "\n".join(lines))
@@ -178,6 +179,18 @@ def cmd_gate(a):
     return code
 
 
+def cmd_sheet(a):
+    try:
+        r = sheet.contact_sheet(a.series, a.version, a.out, a.every)
+    except FAILURES as e:
+        print("sheet failed: %s" % e, file=sys.stderr)
+        return 2
+    lines = ["%s: %d frames -> %s (index %s)" % (r["version"], r["count"], r["sheet"], r["index"])]
+    lines += ["  %s %s %s%s" % (f["timecode"], f["slot"] or "-", f["word"], (" [%s]" % f["shot"]) if f["shot"] else "") for f in r["frames"]]
+    emit(a, r, "\n".join(lines))
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="imt", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--json", action="store_true", help="print the record as JSON")
@@ -205,6 +218,9 @@ def main(argv=None) -> int:
     p.add_argument("--version", default=None); p.set_defaults(fn=cmd_evolve)
     p = sub.add_parser("gate"); p.add_argument("series", nargs="?", default=None); p.add_argument("--series", dest="series_opt", default=None)
     p.add_argument("--spec", default=default_spec()); p.set_defaults(fn=cmd_gate)
+    p = sub.add_parser("sheet"); p.add_argument("series"); p.add_argument("--version", default=None, help="default: the latest cut")
+    p.add_argument("--every", type=int, default=2000, help="a frame every N ms besides the slot, shot and overlay edges")
+    p.add_argument("--out", default=None, help="default: review/<ID>/ beside the series root"); p.set_defaults(fn=cmd_sheet)
     a = ap.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):                 # the owner's words print on any console; a saved verdict never reports a failure
         try:

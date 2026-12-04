@@ -47,6 +47,16 @@ def take_letters(n: int) -> str:
     return out
 
 
+def claim_name(name: str) -> str:
+    """A claim's name in the FACT alphabet: letters, digits and underscores."""
+    return re.sub(r"[^A-Za-z0-9_]+", "_", str(name)).strip("_") or "x"
+
+
+def claim_value(s) -> str:
+    """A claim field in the FACT alphabet: plain(), with an @ written as 'at ' so a handle (@someone) is not read as an entity."""
+    return plain(str(s).replace("@", "at "))
+
+
 def plain(s) -> str:
     """A FACT field value in the demo's manner: no quotes, no pipes, spaces as underscores."""
     return re.sub(r"\s+", "_", str(s).replace('"', "").replace("|", "/").replace("}", ")").replace("{", "(")).strip("_") or "none"
@@ -77,6 +87,7 @@ class Version:
     variant: Optional[dict] = None       # cut: the fanout variant applied to that file, when there was one
     earlier: list = field(default_factory=list)   # (what, why) of every earlier answer on this version (pending with a change), kept as typed
     timing: Optional[str] = None         # voice take: where the word times came from (native | whisper-1)
+    claims: list = field(default_factory=list)   # cut: the blueprint's claim lines (name, says, source, locator), written into the document (RULE facts)
 
     def payload(self) -> bytes:
         return chain.payload_bytes(self.gen_line, self.judge.lines())
@@ -138,6 +149,9 @@ class Series:
                      % (v.id, d.get("fmt", "none"), d.get("size", "none"), d.get("dur", "none"), d.get("fps", "none"), d.get("audio", "no"), d.get("sha256", "none")))
             if v.kind == "cut":
                 L.append("::FACT{%s_parents|takes:%s|timeline:%s|by:agent|conf:confirmed}" % (v.id, ";".join(v.parents) or "none", v.timeline_file or "none"))
+                for c in v.claims:                   # RULE facts: what the cut says or shows as a number, and the record that settles it
+                    L.append("::FACT{%s_claim_%s|says:%s|source:%s|locator:%s|by:author|conf:confirmed}"
+                             % (v.id, claim_name(c.get("name", "")), claim_value(c.get("says", "")), claim_value(c.get("source", "")), claim_value(c.get("locator", ""))))
             if v.tts:
                 L.append("::FACT{%s_voice|tts:%s%s%s|by:agent|conf:confirmed}" % (v.id, plain(v.tts), "|note:a_tone_track_not_speech" if v.tts == "synthetic" else "",
                                                                              ("|timing:" + plain(v.timing)) if v.timing and v.timing != "native" else ""))
@@ -175,7 +189,7 @@ class Series:
                               "what": v.what, "why": v.why, "date": v.date, "parents": v.parents, "timeline_file": v.timeline_file,
                               "delta_keys": v.delta_keys, "delta_dims": v.delta_dims, "reading": v.reading, "settle": v.settle,
                               "take_id": v.take_id, "cache": v.cache, "key": v.key, "tts": v.tts, "blueprint": v.blueprint, "variant": v.variant,
-                              "earlier": [list(x) for x in v.earlier], "timing": v.timing}
+                              "earlier": [list(x) for x in v.earlier], "timing": v.timing, "claims": v.claims}
                              for v in self.versions]}
 
     @classmethod
@@ -198,7 +212,7 @@ class Series:
                                       v["timeline_file"], tuple(v["delta_keys"]) if v["delta_keys"] else None, tuple(v["delta_dims"]) if v["delta_dims"] else None,
                                       v["reading"], tuple(v["settle"]) if v["settle"] else None, v.get("take_id"), v.get("cache"), v.get("key"),
                                       v.get("tts"), v.get("blueprint"), v.get("variant"), [tuple(x) for x in (v.get("earlier") or [])],
-                                      timing=v.get("timing")))
+                                      timing=v.get("timing"), claims=v.get("claims") or []))
         return s
 
     @classmethod

@@ -65,6 +65,15 @@ def template_vars(keys: dict, meta: dict) -> dict:
     return v
 
 
+def template_prints(template_name: str, key: str) -> bool:
+    """True when the card template prints {{key}} on the card (so a number in that key is shown in the clip)."""
+    path = os.path.join(TEMPLATES, template_name + ".html")
+    try:
+        return ("{{%s}}" % key) in io.open(path, encoding="utf-8").read()
+    except OSError:
+        return False
+
+
 def template_sha256(template_name: str) -> str:
     """The sha256 of the template file: part of a card's content key, so a changed template never yields a stale hit."""
     import hashlib
@@ -180,10 +189,25 @@ def _font(size: int, text: str):
         return ImageFont.load_default()
 
 
+_NO_LINE_START = "。，、！？；：」』）】》〉…·,.!?;:)]"   # closing marks never start a line
+_NO_LINE_END = "「『（【《〈([“"                                                                  # opening marks never end one
+
+
 def _wrap(text: str, width: int) -> list:
-    if has_cjk(text) and " " not in text.strip():      # CJK text carries no spaces: wrap by characters, a CJK glyph is two columns wide
-        n = max(4, width // 2)
-        return [text[i:i + n] for i in range(0, len(text), n)] or [""]
+    if has_cjk(text):                                   # wrap by columns: a CJK glyph is two, anything else one; a space may be crossed,
+        lines, cur, col = [], "", 0                     # a closing mark stays with the line before it, an opening mark goes with the next
+        for ch in text.strip():
+            w = 2 if has_cjk(ch) else 1
+            if cur and col + w > width and ch not in _NO_LINE_START and cur[-1] not in _NO_LINE_END:
+                lines.append(cur.rstrip())
+                cur, col = "", 0
+                if ch == " ":
+                    continue
+            cur += ch
+            col += w
+        if cur.strip():
+            lines.append(cur.rstrip())
+        return lines or [""]
     words, lines, cur = text.split(), [], ""
     for w in words:
         if len(cur) + len(w) + 1 > width and cur:

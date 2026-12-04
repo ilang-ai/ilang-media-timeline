@@ -9,6 +9,9 @@ Shape (examples/demo-vertical/blueprint.ilang.md is the reference):
   ::STATE{@VOICE_EN, scope:document, mdm:"neural tts", sbj:"en-US-GuyNeural", qly:high, fmt:mp3}
   ::FACT{script|lang:en|voice:@VOICE_EN|value:"@{hook}...@{/hook} @{body}...@{/body}"|conf:confirmed}
   ::FACT{judge_default|vector:"int=0.90,...,ext=0.90"|confidence:0.86|reason:"..."|conf:confirmed}
+  ::FACT{claim_<name>|says:"57.8%"|source:"<the primary record>"|locator:"<page, table or timestamp>"|conf:confirmed}
+                            one per number, date or time the clip says or shows (RULE facts); {{shown|spoken}} in the
+                            script shows one form in the captions and says another (a respelling for the voice)
   ::LIST{@TRACK_SHOTS}      items: name: take=@TAKE_X from=slot to=slot
   ::LIST{@TRACK_OVERLAYS}   items: name: take=@TAKE_Y from=slot to=slot layer=top
   ::FACT{take_hook|id:@TAKE_HOOK|kind:card|template:hook_banner|conf:confirmed}  followed by its GEN line
@@ -30,6 +33,10 @@ from . import canon
 SLOT = re.compile(r"@\{(?P<name>[A-Za-z_][A-Za-z0-9_]*)\}(?P<text>.*?)@\{/(?P=name)\}", re.S)
 _DECL = re.compile(r"^::(?P<kind>[A-Z_]+)\{(?P<head>.*)\}\s*$")
 _TAG = re.compile(r"\[(?P<k>[A-Z_]+):(?P<v>[^\]]*)\]")
+RESPELL = re.compile(r"\{\{(?P<shown>[^{}|]+)\|(?P<spoken>[^{}|]+)\}\}")   # {{shown|spoken}}: the captions show one, the voice says the other
+TOKEN = re.compile(r"\{\{[^{}]*\}\}|(?:(?!\{\{)\S)+")                         # a script token: a respelling on its own, else a run of non-blanks up to the next {{
+FACT_TOKEN = re.compile(r"(?<![0-9])[0-9]+(?:[.,:/-][0-9]+)*%?")                 # a token with ASCII digits: a number, a date, a time, a share
+PLACEHOLDER = re.compile(r"^\s*<[^<>]*>\s*$")                                    # a hint's placeholder left as written, e.g. "<the primary record>"
 
 
 class BlueprintError(Exception):
@@ -104,28 +111,48 @@ class Blueprint:
     shots: list                   # TrackItem
     overlays: list                # TrackItem
     cut_id: Optional[str]
+    claims: list = field(default_factory=list)   # [{name, says, source, locator}] from ::FACT{claim_<name>|...} (RULE facts)
 
     # -------------------------------------------------- derived
     def slots(self) -> dict:
-        """slot name -> text (cues stripped)."""
+        """slot name -> text (cues stripped; a respelling stays as written, so a proposal keeps it)."""
         return {m.group("name"): strip_cues(m.group("text")) for m in SLOT.finditer(self.script)}
 
-    def spoken_text(self) -> str:
-        return strip_cues(self.script)
+    def slots_shown(self) -> dict:
+        """slot name -> the text the captions show (a respelling in its shown form)."""
+        return {k: shown_form(v) for k, v in self.slots().items()}
 
-    def words(self) -> list:
-        """[(word, slot name or None)] in speaking order, from the cued script."""
+    def spoken_text(self) -> str:
+        """What the voice says: cues stripped, every {{shown|spoken}} in its spoken form (the dlg of the voice take)."""
+        return spoken_form(strip_cues(self.script))
+
+    def shown_text(self) -> str:
+        """What the captions show: cues stripped, every {{shown|spoken}} in its shown form."""
+        return shown_form(strip_cues(self.script))
+
+    def tokens(self) -> list:
+        """[(shown, slot name or None, spoken or None)] in speaking order; spoken is set only for a respelled token."""
         out = []
         pos = 0
+
+        def add(chunk, slot):
+            for tok in TOKEN.findall(strip_cues(chunk)):
+                m = RESPELL.fullmatch(tok)
+                if m:
+                    out.append((m.group("shown").strip(), slot, m.group("spoken").strip()))
+                else:
+                    out.append((shown_form(tok), slot, None))
+
         for m in SLOT.finditer(self.script):
-            for w in strip_cues(self.script[pos:m.start()]).split():
-                out.append((w, None))
-            for w in strip_cues(m.group("text")).split():
-                out.append((w, m.group("name")))
+            add(self.script[pos:m.start()], None)
+            add(m.group("text"), m.group("name"))
             pos = m.end()
-        for w in strip_cues(self.script[pos:]).split():
-            out.append((w, None))
+        add(self.script[pos:], None)
         return out
+
+    def words(self) -> list:
+        """[(word, slot name or None)] in speaking order, from the cued script (a respelled token in its shown form)."""
+        return [(w, s) for w, s, _ in self.tokens()]
 
     def voice(self) -> str:
         """The TTS voice: the sbj of the voice preset, or a default by language."""
@@ -157,6 +184,25 @@ def strip_cues(s: str) -> str:
     return re.sub(r"@\{/?[A-Za-z_][A-Za-z0-9_]*\}", "", s).strip()
 
 
+def shown_form(s: str) -> str:
+    """Every {{shown|spoken}} replaced by what the captions show."""
+    return RESPELL.sub(lambda m: m.group("shown").strip(), s)
+
+
+def spoken_form(s: str) -> str:
+    """Every {{shown|spoken}} replaced by what the voice says."""
+    return RESPELL.sub(lambda m: m.group("spoken").strip(), s)
+
+
+def fact_tokens(text: str) -> list:
+    """The digit-bearing tokens of a text (numbers, dates, times, shares), in order, each once."""
+    out = []
+    for m in FACT_TOKEN.finditer(text or ""):
+        if m.group(0) not in out:
+            out.append(m.group(0))
+    return out
+
+
 # ------------------------------------------------------------------ parsing
 def parse(path: str) -> Blueprint:
     text = io.open(path, encoding="utf-8", newline="").read()
@@ -169,6 +215,7 @@ def parse_text(text: str, path: str = "<text>") -> Blueprint:
     lines = text.split("\n")
     header = {}
     presets, takes, shots, overlays = {}, {}, [], []
+    claims = []
     script, lang, voice_ref, cut_id = "", "en", None, None
     judge_vector, judge_conf, judge_reason = None, 0.80, ""
     pending_fact = None            # the FACT that names the next GEN line
@@ -202,6 +249,8 @@ def parse_text(text: str, path: str = "<text>") -> Blueprint:
                 judge_vector = canon.parse_vector(fields["vector"])
                 judge_conf = float(fields.get("confidence", judge_conf))
                 judge_reason = fields.get("reason", "")
+            elif name.startswith("claim_"):
+                claims.append({"name": name[len("claim_"):], "says": fields.get("says", ""), "source": fields.get("source", ""), "locator": fields.get("locator", "")})
             elif "id" in fields:
                 pending_fact = (name, fields)
             i += 1
@@ -245,7 +294,7 @@ def parse_text(text: str, path: str = "<text>") -> Blueprint:
             if s not in slots:
                 raise BlueprintError("track item %s names slot %s, which the script does not cue" % (item.name, s))
     return Blueprint(path, text, header, presets, script, lang, voice_ref, judge_vector, judge_conf, judge_reason,
-                     takes, shots, overlays, cut_id)
+                     takes, shots, overlays, cut_id, claims=claims)
 
 
 def parse_track_item(line: str) -> TrackItem:
@@ -305,6 +354,61 @@ def check(bp: Blueprint) -> list[str]:
         canon.judge(bp.judge_vector, bp.judge_conf, bp.judge_reason)
     except ValueError as e:
         out.append("judge_default: %s" % e)
+    if "{{" in bp.shown_text() or "}}" in bp.shown_text():
+        out.append("the script holds a {{ or }} that is not a respelling {{shown|spoken}} (one pipe, both sides non-empty); the voice would read the braces")
+    out += check_facts(bp)
+    out += check_opening(bp)
+    return out
+
+
+def said_text(bp: Blueprint) -> str:
+    """Everything the clip says or shows as words: the script as shown and as spoken, every card's txt and items, and
+    the sbj of a card whose template prints it."""
+    from . import providers
+    parts = [bp.shown_text(), bp.spoken_text()]
+    for t in bp.take_list():
+        if t.kind == "card":
+            keys = bp.resolved_keys(t)
+            parts.append(str(keys.get("txt", "")))
+            parts.append(str(t.meta.get("items", "")))
+            if providers.template_prints(t.meta.get("template", "hook_banner"), "sbj"):
+                parts.append(str(keys.get("sbj", "")))
+    return "\n".join(parts)
+
+
+def check_facts(bp: Blueprint) -> list:
+    """RULE facts: every number, date or time the clip says or shows has a claim line that names the primary record
+    and where in it (source and locator); a claim nothing says or shows is stale; a claim without both is unfinished.
+    A number is a token with ASCII digits; a numeral written in words is a word."""
+    out = []
+    said_toks = set(fact_tokens(said_text(bp)))
+    claimed = {t for c in bp.claims for t in fact_tokens(c["says"])}
+    for tok in fact_tokens(said_text(bp)):
+        if tok not in claimed:
+            out.append('fact without a source: %r is said or shown; add ::FACT{claim_<name>|says:"%s"|source:"<the primary record>"'
+                       '|locator:"<page, table or timestamp>"|conf:confirmed}' % (tok, tok))
+    for c in bp.claims:
+        if any(not c[k].strip() or PLACEHOLDER.match(c[k]) for k in ("source", "locator")):
+            out.append("claim_%s: source and locator are both required (the record that settles it, and where in it); a <placeholder> is not one" % c["name"])
+        toks = fact_tokens(c["says"])
+        if toks and not set(toks) & said_toks:
+            out.append("claim_%s says %r, which nothing in the clip says or shows (a stale claim)" % (c["name"], c["says"]))
+    return out
+
+
+def live_claims(bp: Blueprint) -> list:
+    """The claims something in the clip still says or shows (a claim without digits always stays)."""
+    said_toks = set(fact_tokens(said_text(bp)))
+    return [c for c in bp.claims if not fact_tokens(c["says"]) or set(fact_tokens(c["says"])) & said_toks]
+
+
+def check_opening(bp: Blueprint) -> list:
+    """RULE opening: the first shot starts at the first cued slot, so the first frame is the hook and not a lead-in;
+    the second half of the rule, the first word within one second, is read from the voice at render time."""
+    out = []
+    slots = list(bp.slots())
+    if slots and bp.shots and bp.shots[0].start_slot != slots[0]:
+        out.append("the opening shot %s starts at slot %s; the first frame is the hook, slot %s (RULE opening)" % (bp.shots[0].name, bp.shots[0].start_slot, slots[0]))
     return out
 
 

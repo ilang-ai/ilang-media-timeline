@@ -47,6 +47,7 @@ imt verdict series/MY-CLIP-001 --version v1 --status rejected --why "Opening hoo
 imt evolve series/MY-CLIP-001                       # from the blueprint the cut was rendered from (--blueprint to override)
 imt render proposals/MY-CLIP-001/v2.ilang.md --series-id MY-CLIP-001
 imt gate series/MY-CLIP-001 --spec ../ilang-spec    # or: imt gate --spec ../ilang-spec --series series/MY-CLIP-001
+imt sheet series/MY-CLIP-001                        # the contact sheet of the latest cut, under review/MY-CLIP-001/
 ```
 
 `--tts auto|edge|synthetic` (auto falls back to a synthetic tone track, stores it under its own cache key and says so in
@@ -108,6 +109,31 @@ Keys are read from the environment and written nowhere; the record (`render_vN.j
 `tts_timing` and `tts_chars`, the series document's voice FACT keeps the mode and, when the times came from a
 transcription, `timing:whisper-1`. `imt init <dir> --id <ID> --demo zh` starts from the Chinese demo; cards and captions
 pick a CJK-capable font the platform ships (Microsoft YaHei, PingFang, Noto Sans CJK) and captions wrap by character.
+
+## Facts, opening, respelling, contact sheet
+
+Four things learned from watching how other book-to-film pipelines fail, written as rules the engine enforces (0.3.0):
+
+- **RULE facts.** Every number, date or time the clip says or shows (the script, a card's `txt`, its `items`) needs a
+  claim line in the blueprint: `::FACT{claim_<name>|says:"57.8%"|source:"<the primary record>"|locator:"<page, table or
+  timestamp>"|conf:confirmed}`. `imt check` names each number without one, each claim without both a source and a
+  locator, and each claim nothing says or shows any more; `imt render` refuses the blueprint until they pass. The
+  claims are written into the series document under the cut (`::FACT{v1_claim_<name>|says:...|source:...|locator:...}`),
+  so the record shows what was checked against what. A number is a token with ASCII digits; a numeral in words is a word.
+- **RULE opening.** The first shot starts at the first cued slot (the first frame is the hook, not a lead-in), and the
+  first word is spoken within one second of the start; a voice whose lead-in is longer is refused before any version is
+  written, with the word and its time in the sentence. Both are in the record (`first_word_ms`).
+- **Respelling.** `{{shown|spoken}}` in the script shows one form in the captions and says another to the voice
+  (`{{iLang|i lang}}`, `{{2026|twenty twenty-six}}`); the pieces the voice speaks become one word in the timeline, from
+  the first piece to the last, so a cut still lands on the word. The voice take's `dlg` is the spoken form; a proposal
+  keeps the respelling as written.
+- **Contact sheet.** `imt sheet <series> [--version vN] [--every 2000] [--out DIR]` extracts a frame at the start, every
+  slot, every shot and overlay edge, every N ms and the end, and tiles them with the timecode, the slot and the word
+  being spoken, into `review/<ID>/vN-sheet.png` beside the series root (never inside the series folder) with
+  `vN-sheet.json` listing every frame. One look is enough for a verdict; the index is enough for a second model to
+  report on the cut without playing it.
+
+Loudness is already one level across voices: the voice track passes `loudnorm` in the assembly, whichever vendor spoke it.
 
 ## Citation
 

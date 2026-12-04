@@ -50,6 +50,8 @@ class RenderResult:
     chain: dict                     # {"c2patool": present?, "cut": "xmp-sidecar"}: how the chains were sealed, said in every output
     card_note: str                  # the card renderer's own note (a fallback to Pillow), apart from the voice note
     tts_timing: str                 # native (the synthesizer's own word boundaries) or whisper-1 (a transcription, said in the record)
+    first_word_ms: int = 0          # RULE opening: when the first word is spoken; a render past aligner.OPENING_MS is refused before anything is written
+    claims: int = 0                 # RULE facts: the claim lines the blueprint carries, each written into the series document
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -218,7 +220,11 @@ def _render(bp, blueprint_path, S, n, folder, root, series_id, spec, tts, cards,
         store.store(vkey, syn.audio_path, {"words": [asdict(w) for w in syn.words], "tts_mode": syn.tts_mode, "voice": syn.voice,
                                            "duration_ms": syn.duration_ms, "note": note, "provider": actual, "timing": syn.timing})
         syn.audio_path = store.peek(vkey)[0]
-    words = aligner.attach_slots(syn.words, bp.words())
+    words = aligner.attach_slots(syn.words, bp.tokens())
+    late = aligner.opening_late(words)
+    if late:                                                             # RULE opening: refused before any version is written
+        raise EngineError(late)
+    first_word_ms = words[0].start_ms if words else 0
     tl = aligner.build_timeline(syn, words, bp.shots, bp.overlays, fps=int(bp.resolved_keys(cut_take).get("fps", 30)))
     reused = S.version_with_key(vkey)
     if reused:
@@ -297,7 +303,7 @@ def _render(bp, blueprint_path, S, n, folder, root, series_id, spec, tts, cards,
     chain.seal(os.path.join(folder, cut_file), chain.payload_bytes(gen_line, j.lines()), prefer_c2pa=False)   # a cut's chain is its sidecar (MC-CX-001)
     delivered = compositor.probe(os.path.join(folder, cut_file))
     cut = series.Version(cut_id, "cut", cut_file, gen_line, j, delivered, parents=parents, timeline_file=timeline_file, take_id=cut_take.id,
-                         blueprint=blueprint_path.replace(os.sep, "/"), variant=variant)
+                         blueprint=blueprint_path.replace(os.sep, "/"), variant=variant, claims=[dict(c) for c in bp.claims])
     prev = S.cuts()[-1] if S.cuts() else None
     if prev is not None:
         cut.delta_keys = (prev.id,) + series.key_delta(_cut_keys(S, prev), _cut_keys(S, cut))
@@ -309,13 +315,15 @@ def _render(bp, blueprint_path, S, n, folder, root, series_id, spec, tts, cards,
     io.open(os.path.join(folder, "render_v%d.json" % n), "w", encoding="utf-8", newline="\n").write(
         json.dumps({"cut": cut_id, "duration_ms": tl["duration_ms"], "takes": take_versions, "cache": store.stats.as_dict(), "tts_mode": syn.tts_mode,
                     "note": notes, "tts_note": note, "card_note": card_note, "cards": provider_cards, "blueprint": cut.blueprint,
-                    "chain": chain_info, "tts_timing": syn.timing, "tts_voice": syn.voice, "tts_chars": len(bp.spoken_text())},
+                    "chain": chain_info, "tts_timing": syn.timing, "tts_voice": syn.voice, "tts_chars": len(bp.spoken_text()),
+                    "first_word_ms": first_word_ms, "claims": len(bp.claims)},
                    ensure_ascii=False, indent=1) + "\n")
     code, out = (None, "")
     if spec:
         code, out = S.gate(spec)
     return RenderResult(series_id, folder, cut_id, cut_file, timeline_file, tl["duration_ms"], syn.tts_mode, note, provider_cards, take_versions,
-                        store.stats.as_dict(), code, out, round(time.time() - t0, 1), delivered, chain_info, card_note, syn.timing)
+                        store.stats.as_dict(), code, out, round(time.time() - t0, 1), delivered, chain_info, card_note, syn.timing,
+                        first_word_ms, len(bp.claims))
 
 
 def _cut_keys(S: series.Series, cut: series.Version) -> dict:
@@ -358,7 +366,7 @@ def shorten_hook(text: str) -> str:
     if m and len(m.group(1).split()) >= 2:
         cut = m.group(1).strip()
     else:
-        words = text.split()
+        words = blueprint.TOKEN.findall(text)          # a {{shown|spoken}} respelling is one word
         if len(words) <= 4:
             return text
         cut = " ".join(words[:4]).rstrip(",;:")
@@ -378,8 +386,9 @@ def propose(bp: blueprint.Blueprint, why: str) -> tuple[blueprint.Blueprint, dic
             changed["dlg"] = "the %s slot: %r -> %r" % (first_slot, bp.slots()[first_slot], new_hook)
             hook_take = next((s.take for s in bp.shots if s.start_slot == first_slot), None)
             if hook_take:
-                nb = blueprint.apply_variant(nb, {"id": "proposal", "takes": {hook_take: {"txt": new_hook}}})
-                changed["txt"] = "%s txt -> %r" % (hook_take, new_hook)
+                card_txt = blueprint.shown_form(new_hook)          # a card shows; the respelling is for the voice only
+                nb = blueprint.apply_variant(nb, {"id": "proposal", "takes": {hook_take: {"txt": card_txt}}})
+                changed["txt"] = "%s txt -> %r" % (hook_take, card_txt)
     if "pal" in moves:
         # what changes between versions goes on the GEN line, what stays constant in the preset (MEDIA-CHAIN RULE keys)
         for t in list(nb.takes.values()):
@@ -401,6 +410,11 @@ def propose(bp: blueprint.Blueprint, why: str) -> tuple[blueprint.Blueprint, dic
         nb = blueprint.apply_variant(nb, {"id": "proposal", "takes": {t.id: {"sed": new_sed}}})
         moved.append(t.id)
     changed["sed"] = "sed +1 on %s" % ", ".join(moved)
+    keep = blueprint.live_claims(nb)                            # RULE facts: a claim for a number the proposal no longer says goes with it
+    dropped = [c["name"] for c in nb.claims if c not in keep]
+    if dropped:
+        nb.claims = keep
+        changed["claims"] = "dropped claim_%s (no longer said or shown)" % ", claim_".join(dropped)
     sentence = "v%s proposes: " % "next" + "; ".join("%s: %s" % (k, v) for k, v in changed.items())
     return nb, changed, sentence
 
@@ -418,6 +432,10 @@ def write_blueprint(nb: blueprint.Blueprint, bp_text: str, out_path: str) -> str
                 line = "::STATE{%s, %s}" % (ent, ", ".join("%s:%s" % (k, _state_val(v)) for k, v in p.fields.items()))
         elif line.startswith("::FACT{script|"):
             line = re.sub(r'value:".*?"\|conf', 'value:"%s"|conf' % nb.script.replace('"', "'"), line)
+        elif line.startswith("::FACT{claim_"):
+            m = re.match(r"::FACT\{claim_([^|}]+)", line)
+            if m and m.group(1) not in {c["name"] for c in nb.claims}:
+                continue                                        # the proposal dropped this claim (see propose)
         elif line.startswith("::FACT{") and "|id:@" in line:
             pending = re.search(r"\|id:(@[A-Z0-9_]+)", line).group(1)
         elif line.startswith("[GEN:") and pending:

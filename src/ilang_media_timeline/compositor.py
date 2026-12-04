@@ -193,8 +193,9 @@ def assemble(timeline: dict, takes: dict, voice_path: str, out_path: str, width:
     chain.append("[%d:a]loudnorm=I=-16:TP=-1.5:LRA=11[voice]" % a_voice)
     if bgm_path:
         chain.append("[%d:a]volume=0.35[music]" % a_bgm)
-        chain.append("[music][voice]sidechaincompress=threshold=0.05:ratio=8:attack=20:release=400[ducked]")
-        chain.append("[ducked][voice]amix=inputs=2:duration=first:normalize=0[aout]")
+        chain.append("[voice]asplit=2[vmix][vkey]")                 # one labelled stream feeds one filter: the key and the mix each get a copy
+        chain.append("[music][vkey]sidechaincompress=threshold=0.05:ratio=8:attack=20:release=400[ducked]")
+        chain.append("[ducked][vmix]amix=inputs=2:duration=first:normalize=0[aout]")
     else:
         chain.append("[voice]anull[aout]")
     cmd = [ff, "-y", "-hide_banner", "-loglevel", "error"] + inputs + ["-filter_complex", ";".join(chain), "-map", "[vout]", "-map", "[aout]",

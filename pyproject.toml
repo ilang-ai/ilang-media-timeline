@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ilang-media-timeline"
-version = "0.2.0"
+version = "0.3.0"
 description = "Compiles word-anchored iLang video blueprints into reproducible video variants with Media-Chain provenance"
 readme = "README.md"
 license = {text = "MIT"}

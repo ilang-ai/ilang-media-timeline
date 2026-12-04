@@ -129,13 +129,15 @@ def align_faster_whisper(audio_path: str, language: Optional[str] = None) -> Opt
 
 
 # ------------------------------------------------------------------ mapping spoken words to the script's slots
-def attach_slots(words: list, script_words: list) -> list:
-    """Give each synthesized word the slot of the script word it speaks. Alignment is by normalized text in speaking
-    order and tolerates what synthesizers do: a script token spoken in several pieces (hyphens, numbers), several script
-    tokens joined into one spoken word, a punctuation-only token dropped, a token missing within a window of three. A
-    spoken word that matches nothing keeps the current slot without advancing, so one odd token never shifts the slots
-    after it."""
-    toks = [(norm(t), slot) for t, slot in script_words]
+OPENING_MS = 1000       # RULE opening: the first word is spoken within one second of the start
+
+
+def _align(words: list, toks: list) -> list:
+    """[(Word, k)]: each synthesized word with its slot and the index k of the script token it speaks (None when it matched
+    nothing, or spoke several tokens at once). Alignment is by normalized text in speaking order and tolerates what
+    synthesizers do: a script token spoken in several pieces (hyphens, numbers), several script tokens joined into one
+    spoken word, a punctuation-only token dropped, a token missing within a window of three. A spoken word that matches
+    nothing keeps the current slot without advancing, so one odd token never shifts the slots after it."""
     n = len(toks)
 
     def skip_empty(i):
@@ -149,14 +151,15 @@ def attach_slots(words: list, script_words: list) -> list:
     for w in words:
         target = norm(w.text)
         slot = toks[min(j, n - 1)][1] if n else None
+        k_hit = None
         if not target:                                              # punctuation spoken as a pause belongs to the word before it
-            out.append(Word(w.index, w.text, w.start_ms, w.end_ms, out[-1].slot if out else slot))
+            out.append((Word(w.index, w.text, w.start_ms, w.end_ms, out[-1][0].slot if out else slot), out[-1][1] if out else None))
             continue
         matched = False
         if part and j < n:
             if toks[j][0].startswith(part + target):
                 part += target
-                slot = toks[j][1]
+                slot, k_hit = toks[j][1], j
                 if part == toks[j][0]:
                     part = ""
                     j = skip_empty(j + 1)
@@ -169,10 +172,10 @@ def attach_slots(words: list, script_words: list) -> list:
                 if not tok:
                     continue
                 if tok == target:                                   # one to one
-                    slot, j, matched = toks[k][1], skip_empty(k + 1), True
+                    slot, j, matched, k_hit = toks[k][1], skip_empty(k + 1), True, k
                     break
                 if tok.startswith(target):                          # the synthesizer split this script token
-                    slot, j, part, matched = toks[k][1], k, target, True
+                    slot, j, part, matched, k_hit = toks[k][1], k, target, True, k
                     break
                 if target.startswith(tok):                          # the synthesizer joined script tokens k.. into one word
                     acc, kk = tok, k
@@ -182,8 +185,48 @@ def attach_slots(words: list, script_words: list) -> list:
                     if acc == target or target.startswith(acc):
                         slot, j, matched = toks[k][1], skip_empty(kk + 1), True
                         break
-        out.append(Word(w.index, w.text, w.start_ms, w.end_ms, slot))
+        out.append((Word(w.index, w.text, w.start_ms, w.end_ms, slot), k_hit))
     return out
+
+
+def attach_slots(words: list, script_words: list) -> list:
+    """Give each synthesized word the slot of the script word it speaks (see _align). A script token comes as
+    (text, slot) or, for a respelling {{shown|spoken}}, as (shown, slot, spoken): the voice is matched on the spoken
+    form and the pieces it was spoken in become one word carrying the shown form, so the captions show what the author
+    wrote and the word's time runs from its first piece to its last."""
+    toks = []
+    for t in script_words:
+        shown, slot = t[0], t[1]
+        spoken = t[2] if len(t) > 2 and t[2] else None
+        toks.append((norm(spoken) if spoken else norm(shown), slot, shown if spoken else None))
+    out = []
+    group = []               # the (Word, k) pairs of one respelled token, merged when the token ends
+    for w, k in _align(words, toks):
+        respelled = k is not None and toks[k][2] is not None
+        if group and (not respelled or k != group[0][1]):
+            out.append(_merge(group, toks))
+            group = []
+        if respelled:
+            group.append((w, k))
+        else:
+            out.append(w)
+    if group:
+        out.append(_merge(group, toks))
+    return out
+
+
+def _merge(group: list, toks: list) -> Word:
+    ws, k = [w for w, _ in group], group[0][1]
+    return Word(ws[0].index, toks[k][2], ws[0].start_ms, ws[-1].end_ms, toks[k][1])
+
+
+def opening_late(words: list, limit_ms: int = OPENING_MS) -> Optional[str]:
+    """RULE opening: the first word is spoken within limit_ms of the start, or the clip opens on silence. The sentence
+    says the word and its time; the fix is a voice with less lead-in or no pause before the hook."""
+    if words and words[0].start_ms > limit_ms:
+        return ("the first word (%r) is spoken at %d ms; the opening must start within %d ms (RULE opening): a voice with less lead-in, or no pause before the hook"
+                % (words[0].text, words[0].start_ms, limit_ms))
+    return None
 
 
 def slot_windows(words: list) -> dict:
