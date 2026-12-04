@@ -1,5 +1,7 @@
 # ilang-media-timeline
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24807369.svg)](https://doi.org/10.5281/zenodo.24807369)
+
 Compiles a word-anchored iLang video blueprint into a reproducible vertical clip, and into 1-to-N variants, with every
 take and the cut sealed under Media-Chain 1.2 and the next version proposed from the owner's own verdict.
 
@@ -78,3 +80,7 @@ the dataset gate; `tools/acceptance.py` the book's A1-A9 run. `skills/ilang-medi
 
 iLang is I Language, the native language of AI; in human terms, a protocol. Specification: [ilang-ai/ilang-spec](https://github.com/ilang-ai/ilang-spec).
 Media Chain 1.2: [ilang.ai/media-chain](https://ilang.ai/media-chain/) (DOI 10.5281/zenodo.24269385). MIT.
+
+## Citation
+
+[CITATION.cff](CITATION.cff); Zenodo archives each release. Concept DOI [10.5281/zenodo.24807369](https://doi.org/10.5281/zenodo.24807369) (all versions); 0.1.0 is [10.5281/zenodo.24807370](https://doi.org/10.5281/zenodo.24807370).
