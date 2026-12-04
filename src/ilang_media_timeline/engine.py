@@ -47,6 +47,8 @@ class RenderResult:
     gate_output: str
     seconds: float
     delivered: dict
+    chain: dict                     # {"c2patool": present?, "cut": "xmp-sidecar"}: how the chains were sealed, said in every output
+    card_note: str                  # the card renderer's own note (a fallback to Pillow), apart from the voice note
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -126,24 +128,41 @@ def render(blueprint_path: str, series_id: str, root: str = "series", spec: Opti
                           "provider, which is a library contract (providers.call_provider) not yet wired into the CLI" %
                           ("s" if len(unsupported) > 1 else "", ", ".join(x.id for x in unsupported), "are" if len(unsupported) > 1 else "is", unsupported[0].kind))
     folder = os.path.join(root, series_id)
-    os.makedirs(folder, exist_ok=True)
     cut_take = bp.cut()
-    S = series.Series.open_or_create(folder, series_id, preset_lines(bp), cut_take.gen.keys.get("sbj", "a video"))
+    S = series.Series.open_or_create(folder, series_id, preset_lines(bp), cut_take.gen.keys.get("sbj", "a video"))   # a bad ID is refused before a folder exists
+    first = not os.path.isfile(S.doc_path)
+    os.makedirs(folder, exist_ok=True)
     n = S.next_cut_number()
     ledger = series.Ledger(os.path.join(folder, "dna3_lessons.jsonl"))
     try:
-        return _render(bp, blueprint_path, S, n, folder, root, series_id, spec, tts, cards, cache_root, bgm, t0)
+        return _render(bp, blueprint_path, S, n, folder, root, series_id, spec, tts, cards, cache_root, bgm, t0, variant)
     except Exception as e:                                               # noqa: BLE001 - every failure is a lesson (RULE dna3_no_repeat)
         ledger.record_failure(series_id, "v%d" % n, "render", "%s: %s" % (type(e).__name__, e))
+        if first:                                                        # no document yet: the folder would fail the dataset gate, so it leaves series/
+            parked = park_failed(folder, root, series_id)
+            e.args = ("%s; the half-made folder moved to %s (its dna3_lessons.jsonl keeps the lesson)" % (e, parked),)
         raise
 
 
-def _render(bp, blueprint_path, S, n, folder, root, series_id, spec, tts, cards, cache_root, bgm, t0) -> RenderResult:
+def park_failed(folder: str, root: str, series_id: str) -> str:
+    """failed/<ID>/ beside the series root (like proposals/): where a first render that never reached a document goes,
+    so that series/ holds only series the gate can read."""
+    base = os.path.join(os.path.dirname(os.path.abspath(root.rstrip("/" + os.sep))), "failed")
+    os.makedirs(base, exist_ok=True)
+    dst, k = os.path.join(base, series_id), 2
+    while os.path.exists(dst):
+        dst, k = os.path.join(base, "%s-%d" % (series_id, k)), k + 1
+    shutil.move(folder, dst)
+    return dst
+
+
+def _render(bp, blueprint_path, S, n, folder, root, series_id, spec, tts, cards, cache_root, bgm, t0, variant=None) -> RenderResult:
     cut_take = bp.cut()
     store = cache.TakeCache(cache_root)
     work = os.path.join(folder, "_work")
     os.makedirs(work, exist_ok=True)
     prefix = posixpath.join(root.replace(os.sep, "/").rstrip("/"), series_id)     # the WRIT path the chain names, as written under --root
+    S.read_path = prefix + "/"
     take_versions = []
     parents = []
     take_files = {}
@@ -159,7 +178,8 @@ def _render(bp, blueprint_path, S, n, folder, root, series_id, spec, tts, cards,
     if hit:
         art, meta = hit
         syn = aligner.Synthesis(art, [aligner.Word(**w) for w in meta["words"]], meta["tts_mode"], meta["voice"], meta["duration_ms"])
-        note = meta.get("note", "")
+        note = ("" if syn.tts_mode == "edge-tts" else "synthetic tone-burst audio by request (--tts synthetic); not speech" if tts == "synthetic"
+                else meta.get("note", ""))      # what this run asked for, not what the run that stored it was told
     else:
         syn, note = speak(bp, work, tts, "voice")
         actual = "mode0-" + syn.tts_mode
@@ -211,7 +231,12 @@ def _render(bp, blueprint_path, S, n, folder, root, series_id, spec, tts, cards,
             jobs.append((t, key, providers.CardJob(os.path.join(work, out_name), t.meta.get("template", "hook_banner"), bp.resolved_keys(t), t.meta)))
         pending.append((t, key, got))
     if jobs:
-        paths, provider_cards, card_note = providers.render_cards([job for _, _, job in jobs], prefer=cards)
+        paths, got_provider, card_note = providers.render_cards([job for _, _, job in jobs], prefer=cards)
+        if got_provider != provider_cards:           # the fallback renderer's PNGs are stored under its own name, never as the browser's
+            remap = {key: card_key(bp, t, got_provider) for t, key, _ in jobs}
+            jobs = [(t, remap[key], job) for t, key, job in jobs]
+            pending = [(t, remap.get(key, key), got) for t, key, got in pending]
+            provider_cards = got_provider
         for (t, key, job), path in zip(jobs, paths):
             store.store(key, path, {"provider": provider_cards, "template": job.template})
     for t, key, got in pending:
@@ -242,7 +267,7 @@ def _render(bp, blueprint_path, S, n, folder, root, series_id, spec, tts, cards,
     chain.seal(os.path.join(folder, cut_file), chain.payload_bytes(gen_line, j.lines()), prefer_c2pa=False)   # a cut's chain is its sidecar (MC-CX-001)
     delivered = compositor.probe(os.path.join(folder, cut_file))
     cut = series.Version(cut_id, "cut", cut_file, gen_line, j, delivered, parents=parents, timeline_file=timeline_file, take_id=cut_take.id,
-                         blueprint=blueprint_path.replace(os.sep, "/"))
+                         blueprint=blueprint_path.replace(os.sep, "/"), variant=variant)
     prev = S.cuts()[-1] if S.cuts() else None
     if prev is not None:
         cut.delta_keys = (prev.id,) + series.key_delta(_cut_keys(S, prev), _cut_keys(S, cut))
@@ -250,15 +275,16 @@ def _render(bp, blueprint_path, S, n, folder, root, series_id, spec, tts, cards,
     S.versions.append(cut)
     S.save()
     notes = "; ".join(x for x in (note, card_note) if x)
+    chain_info = {"c2patool": bool(chain.c2patool_path()), "cut": "xmp-sidecar"}
     io.open(os.path.join(folder, "render_v%d.json" % n), "w", encoding="utf-8", newline="\n").write(
         json.dumps({"cut": cut_id, "duration_ms": tl["duration_ms"], "takes": take_versions, "cache": store.stats.as_dict(), "tts_mode": syn.tts_mode,
-                    "note": notes, "cards": provider_cards, "blueprint": cut.blueprint,
-                    "chain": {"c2patool": bool(chain.c2patool_path()), "cut": "xmp-sidecar"}}, ensure_ascii=False, indent=1) + "\n")
+                    "note": notes, "tts_note": note, "card_note": card_note, "cards": provider_cards, "blueprint": cut.blueprint,
+                    "chain": chain_info}, ensure_ascii=False, indent=1) + "\n")
     code, out = (None, "")
     if spec:
         code, out = S.gate(spec)
-    return RenderResult(series_id, folder, cut_id, cut_file, timeline_file, tl["duration_ms"], syn.tts_mode, notes, provider_cards, take_versions,
-                        store.stats.as_dict(), code, out, round(time.time() - t0, 1), delivered)
+    return RenderResult(series_id, folder, cut_id, cut_file, timeline_file, tl["duration_ms"], syn.tts_mode, note, provider_cards, take_versions,
+                        store.stats.as_dict(), code, out, round(time.time() - t0, 1), delivered, chain_info, card_note)
 
 
 def _cut_keys(S: series.Series, cut: series.Version) -> dict:
@@ -278,9 +304,15 @@ def _cut_keys(S: series.Series, cut: series.Version) -> dict:
 
 
 def fanout(blueprint_path: str, variants_path: str, series_id: str, **kw) -> list:
+    variants = blueprint.load_variants(variants_path)
+    ids = [variant_series_id(series_id, v["id"]) for v in variants]
+    dup = sorted({i for i in ids if ids.count(i) > 1})
+    if dup:
+        raise EngineError("variants %s share the series folder %s once written in the series alphabet (letters, digits, hyphens); rename one"
+                          % (", ".join(v["id"] for v in variants if variant_series_id(series_id, v["id"]) in dup), ", ".join(dup)))
     results = []
-    for v in blueprint.load_variants(variants_path):
-        results.append(render(blueprint_path, variant_series_id(series_id, v["id"]), variant=v, **kw))
+    for v, sid in zip(variants, ids):
+        results.append(render(blueprint_path, sid, variant=v, **kw))
     return results
 
 
@@ -395,9 +427,17 @@ def evolve(series_folder: str, blueprint_path: Optional[str] = None, cut_version
     if not bp_path or not os.path.isfile(bp_path):
         raise EngineError("no blueprint to evolve from: %s was rendered from %s; pass --blueprint" % (cut.id, cut.blueprint or "an unrecorded file"))
     bp = blueprint.parse(bp_path)
+    if cut.variant:
+        bp = blueprint.apply_variant(bp, cut.variant)
+    drift = sealed_drift(S, cut, bp)
+    if drift:
+        raise EngineError("%s is not what %s was rendered from (sealed GEN keys differ: %s); evolve from %s%s" % (
+            bp_path, cut.id, "; ".join(drift), cut.blueprint or "the file the cut was rendered from",
+            " with its variant %s" % cut.variant.get("id") if cut.variant else ""))
     ledger = series.Ledger(os.path.join(series_folder, "dna3_lessons.jsonl"))
     tried = _logic_keys(S, cut)
-    recorded = ledger.repeats(tried) or ledger.record(S.id, cut.id, cut.why, tried)
+    recorded = (next((r for r in ledger.rows() if r.get("series") == S.id and r.get("version") == cut.id and r.get("owner_words") == cut.why), None)
+                or ledger.record(S.id, cut.id, cut.why, tried))          # one row per answer of the owner, in the owner's words
     nb, moves, sentence = propose(bp, cut.why)
     proposed = _logic_keys_from_blueprint(nb)
     repeat = ledger.repeats(proposed)
@@ -407,6 +447,11 @@ def evolve(series_folder: str, blueprint_path: Optional[str] = None, cut_version
                 "repeat_of": repeat, "version": cut.id, "lesson": recorded}
     n = int(cut.id[1:]) + 1
     out_path = os.path.join(proposals_dir(series_folder, S.id), "v%d.ilang.md" % n)
+    same = lambda p: os.path.normcase(os.path.abspath(p))                 # noqa: E731
+    rendered_from = next((c for c in S.cuts() if c.blueprint and same(c.blueprint) == same(out_path)), None)
+    if rendered_from is not None:
+        raise EngineError("%s is the blueprint %s was rendered from and stays as it is (a version's record is never edited); evolve the latest cut, %s"
+                          % (_relpath(out_path), rendered_from.id, S.cuts()[-1].id))
     write_blueprint(nb, bp.text, out_path)
     vec, mode = series.route_awaiting_owner(cut.judge.vector)
     shown = _relpath(out_path)
@@ -427,6 +472,24 @@ def _relpath(path: str) -> str:
         return rel if not rel.startswith("..") else path
     except ValueError:
         return path
+
+
+def sealed_drift(S: series.Series, cut: series.Version, bp: blueprint.Blueprint) -> list:
+    """Takes whose sealed GEN keys differ from the blueprint's: a proposal starts from what was rendered, not from a file
+    that has moved since (or from another file)."""
+    out = []
+    pairs = [(S.get(pid), None) for pid in cut.parents] + [(cut, bp.cut())]
+    for v, t in pairs:
+        if v is None:
+            continue
+        t = t or (bp.takes.get(v.take_id) if v.take_id else None)
+        if t is None:
+            continue
+        sealed = canon.parse_gen(v.gen_line).keys
+        if sealed != t.gen.keys:
+            diff = sorted(k for k in set(sealed) | set(t.gen.keys) if sealed.get(k) != t.gen.keys.get(k))
+            out.append("%s in %s: %s" % (t.id, v.id, ", ".join(diff)))
+    return out
 
 
 def _logic_keys(S: series.Series, cut: series.Version) -> dict:

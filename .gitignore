@@ -9,3 +9,4 @@ dist/
 .imt-cache/
 acceptance-report.json
 proposals/
+failed/

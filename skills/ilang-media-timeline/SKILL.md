@@ -30,11 +30,14 @@ whole timeline. Every take and the cut leave their file with the request and the
    --why "<their words exactly as typed>"`. Never paraphrase, translate or shorten their words. Never change a verdict.
    The command refuses words that hold a double quote, a vertical bar or a line break (the DECIDE line cannot carry them):
    tell the user what was refused and ask them to retype; never alter the words yourself. `--status pending` with words
-   is the user's "pending with a change" and may be answered later.
+   is the user's "pending with a change"; it may be answered later, and the later answer is written after it, so no
+   words of theirs are lost.
 8. On a rejection, `imt evolve series/<ID>`: it starts from the blueprint the cut was rendered from, writes the lesson
    (dna3_lessons.jsonl), proposes `proposals/<ID>/v2.ilang.md` as explicit key moves and one sentence. The mode it prints
    is computed by f_v5 from the cut's vector. M3: show the sentence and wait for their go, then render it. M6: the proposal
    repeats a recorded logical error; the user decides, you do not retry it on your own. M5: the cut has no verdict yet.
+   Pass `--blueprint` only with the file the cut was rendered from; a file with other GEN keys is refused. A render that
+   fails before its document exists leaves nothing under series/ (the folder moves to `failed/<ID>/`); say what failed.
 9. `imt gate series/<ID> --spec <ilang-spec checkout>` before anything is shared. Exit 0 or fix the engine, never the record.
 10. End with the one line `S=0.00`, the action score f_v5 computes; the full JUDGE block when asked.
 

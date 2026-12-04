@@ -2,7 +2,7 @@
   "variants": [
     {
       "id": "variant_a",
-      "label": "swapped three-second English hook; every other take reused from the cache",
+      "label": "swapped three-second English hook; the voice is re-synthesized for the new words, the three unchanged cards come from the cache",
       "slots": {"hook": "One brain, every tool."},
       "takes": {"@TAKE_HOOK": {"txt": "One brain, every tool."}}
     },

@@ -51,8 +51,13 @@ imt gate series/MY-CLIP-001 --spec ../ilang-spec    # or: imt gate --spec ../ila
 the record and in the series document), `--cards playwright|pillow` (a Playwright without its browser falls back to Pillow
 and says so), `--json` before or after the command for the record. The demo in `examples/demo-vertical/` runs with no key
 and no account. A verdict is refused, not altered, when the owner's words hold a double quote, a vertical bar or a line
-break, because the DECIDE line cannot carry them: ask the owner to retype. A proposed blueprint is written to
-`proposals/<ID>/vN.ilang.md`, beside `series/`, so the series folder keeps exactly one `.ilang.md`.
+break, because the DECIDE line cannot carry them: ask the owner to retype. A "pending with a change" answer stays on its
+DECIDE line; the owner's later verdict is written as the next DECIDE line of the same version, never over it. A proposed
+blueprint is written to `proposals/<ID>/vN.ilang.md`, beside `series/`, so the series folder keeps exactly one `.ilang.md`;
+`imt evolve` refuses a `--blueprint` whose GEN keys are not the ones sealed in the cut, and never rewrites a proposal a
+later cut was rendered from. A first render that fails before its document exists is moved to `failed/<ID>/` (its
+`dna3_lessons.jsonl` keeps the lesson) so that `series/` holds only series the gate can read; two variants whose ids meet
+in one folder once written in the series alphabet are refused before anything renders.
 
 ## BYOK providers (Mode 1)
 

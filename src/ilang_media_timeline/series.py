@@ -74,6 +74,8 @@ class Version:
     key: Optional[str] = None            # the content key of the take (cache.content_key)
     tts: Optional[str] = None            # voice take: edge-tts | synthetic (the record says what the audio is)
     blueprint: Optional[str] = None      # cut: the blueprint file it was rendered from (evolve starts there)
+    variant: Optional[dict] = None       # cut: the fanout variant applied to that file, when there was one
+    earlier: list = field(default_factory=list)   # (what, why) of every earlier answer on this version (pending with a change), kept as typed
 
     def payload(self) -> bytes:
         return chain.payload_bytes(self.gen_line, self.judge.lines())
@@ -87,8 +89,12 @@ class Series:
     artifact: str
     versions: list = field(default_factory=list)
     opened: str = field(default_factory=today)
+    read_path: Optional[str] = None      # the folder as the sealed WRIT paths name it (root/ID/), written on the READ line
 
     # ------------------------------------------------ lookup
+    def writ_prefix(self) -> str:
+        return (self.read_path or "series/%s/" % self.id).rstrip("/")
+
     @property
     def doc_path(self) -> str:
         return os.path.join(self.folder, self.id + ".ilang.md")
@@ -136,6 +142,8 @@ class Series:
             if v.delta_keys:
                 L.append("::FACT{delta_%s_%s_keys|from:%s|to:%s|by:agent|conf:confirmed}" % (v.delta_keys[0], v.id, v.delta_keys[1], v.delta_keys[2]))
                 L.append("::FACT{delta_%s_%s_dims|from:%s|to:%s|by:agent|conf:confirmed}" % (v.delta_dims[0], v.id, v.delta_dims[1], v.delta_dims[2]))
+            for w, y in v.earlier:
+                L.append('::DECIDE{@OWNER}{what:%s|why:"%s"|context:%s_%s}' % (w, y.replace('"', "'"), v.id, v.date))
             L.append('::DECIDE{@OWNER}{what:%s|why:"%s"|context:%s_%s}' % (v.what, v.why.replace('"', "'"), v.id, v.date))
             if v.settle:
                 L.append("::FACT{settle_%s|reading:reading_%s|by:the_verdict_on_%s|value:%s|conf:confirmed}" % (v.settle[0], v.settle[0], v.id, v.settle[2]))
@@ -145,7 +153,7 @@ class Series:
         pend = [v.id for v in self.versions if v.what == "pending"]
         L.append("")
         L.append("::PROGRESS{date:%s|done:%s|next:%s|unverified:%s}" % (today(), done, ("the_owner_decides_" + "_".join(pend)) if pend else "none", "none"))
-        L.append("[READ:@LOCAL|path=series/%s/]=>[CHEK|whr=chain_read_back]=>[CHEK|whr=grammar_strict_and_f_v5]=>[LOG|whr=delta]=>[Ω]" % self.id)
+        L.append("[READ:@LOCAL|path=%s/]=>[CHEK|whr=chain_read_back]=>[CHEK|whr=grammar_strict_and_f_v5]=>[LOG|whr=delta]=>[Ω]" % self.writ_prefix())
         L.append("::ILANG::v5.0")
         return "\n".join(L) + "\n"
 
@@ -160,25 +168,34 @@ class Series:
 
     # ------------------------------------------------ state file (the document is the record; this is the engine's index)
     def to_json(self) -> dict:
-        return {"schema": "imt-series/1", "id": self.id, "artifact": self.artifact, "opened": self.opened, "presets": self.presets,
+        return {"schema": "imt-series/1", "id": self.id, "artifact": self.artifact, "opened": self.opened, "presets": self.presets, "read_path": self.read_path,
                 "versions": [{"id": v.id, "kind": v.kind, "file": v.file, "gen_line": v.gen_line, "judge": v.judge.lines(), "delivered": v.delivered,
                               "what": v.what, "why": v.why, "date": v.date, "parents": v.parents, "timeline_file": v.timeline_file,
                               "delta_keys": v.delta_keys, "delta_dims": v.delta_dims, "reading": v.reading, "settle": v.settle,
-                              "take_id": v.take_id, "cache": v.cache, "key": v.key, "tts": v.tts, "blueprint": v.blueprint} for v in self.versions]}
+                              "take_id": v.take_id, "cache": v.cache, "key": v.key, "tts": v.tts, "blueprint": v.blueprint, "variant": v.variant,
+                              "earlier": [list(x) for x in v.earlier]}
+                             for v in self.versions]}
 
     @classmethod
     def load(cls, folder: str) -> "Series":
         p = os.path.join(folder, "_series.json")
         if not os.path.isfile(p):
             raise SeriesError("no series index %s" % p)
-        d = json.load(io.open(p, encoding="utf-8"))
-        s = cls(folder, d["id"], d["presets"], d["artifact"], [], d["opened"])
+        try:
+            d = json.load(io.open(p, encoding="utf-8"))
+            return cls._from_json(folder, d)
+        except (ValueError, KeyError, TypeError, AttributeError) as e:
+            raise SeriesError("the series index %s is not readable (%s: %s); the document is the record, the index is rebuilt by a render" % (p, type(e).__name__, e))
+
+    @classmethod
+    def _from_json(cls, folder: str, d: dict) -> "Series":
+        s = cls(folder, d["id"], d["presets"], d["artifact"], [], d["opened"], d.get("read_path"))
         for v in d["versions"]:
             j = canon.parse_judge_block(v["judge"])
             s.versions.append(Version(v["id"], v["kind"], v["file"], v["gen_line"], j, v["delivered"], v["what"], v["why"], v["date"], v["parents"],
                                       v["timeline_file"], tuple(v["delta_keys"]) if v["delta_keys"] else None, tuple(v["delta_dims"]) if v["delta_dims"] else None,
                                       v["reading"], tuple(v["settle"]) if v["settle"] else None, v.get("take_id"), v.get("cache"), v.get("key"),
-                                      v.get("tts"), v.get("blueprint")))
+                                      v.get("tts"), v.get("blueprint"), v.get("variant"), [tuple(x) for x in (v.get("earlier") or [])]))
         return s
 
     @classmethod
@@ -194,7 +211,8 @@ class Series:
         """The owner's answer on a version: what is approved, rejected or pending; why is the owner's words as typed
         (MOTHER RULE words). A version answered approved or rejected is never changed (BOUNDARY); a pending version may
         be answered, pending with a change included (MOTHER step 6). The answer replaces the word pending and nothing
-        else: the context date of the DECIDE stays the date the version was made."""
+        else: the context date of the DECIDE stays the date the version was made, and when the owner already asked for a
+        change on the version, that DECIDE line stays and the new answer is written as the next DECIDE line."""
         v = self.get(vid)
         if v is None:
             raise SeriesError("no version %s" % vid)
@@ -204,6 +222,8 @@ class Series:
             raise SeriesError("%s already carries the owner's verdict (%s); a verdict is never changed" % (vid, v.what))
         if not why.strip() or '"' in why or "|" in why or "\n" in why or "\r" in why:
             raise SeriesError("why is the owner's words on one line; a double quote or a vertical bar cannot be written inside the DECIDE, ask the owner to retype")
+        if v.why != "pending":                      # the owner already asked for a change on this version: that answer stands, this one follows it
+            v.earlier.append((v.what, v.why))
         v.what, v.why = what, why.strip()
         if v.kind == "cut":
             prev = self.previous_cut(v)
@@ -212,7 +232,8 @@ class Series:
                 v.settle = (prev.id, "the_verdict_on_" + v.id, "held" if what == "approved" else "failed")
             changed = what == "rejected" or (what == "pending" and v.why != "pending")
             if changed and v.reading is None:
-                v.reading = plain("the rejection followed the owner's words: " + why) + ";next_moves:" + ",".join(propose_moves(why).keys())
+                lead = "the rejection followed the owner's words: " if what == "rejected" else "the owner asked for a change before deciding: "
+                v.reading = plain(lead + why) + ";next_moves:" + ",".join(propose_moves(why).keys())
         return v
 
     def previous_cut(self, v: Version) -> Optional[Version]:
@@ -246,8 +267,11 @@ class Series:
                 rows.append({"version": v.id, "file": v.file, "ok": False, "how": "missing", "reason": "file not in the folder"})
                 continue
             back = chain.verify(path, v.payload())
-            rows.append({"version": v.id, "file": v.file, "ok": back.chain == v.payload() and back.reason is None, "how": back.how,
-                         "reason": back.reason, "bytes": len(v.payload()), "sha256": chain.sha256_file(path)})
+            named = canon.parse_gen(v.gen_line).path
+            path_ok = named == "%s/%s" % (self.writ_prefix(), v.file)      # the WRIT path the chain names is this file in this folder
+            rows.append({"version": v.id, "file": v.file, "ok": back.chain == v.payload() and back.reason is None and path_ok, "how": back.how,
+                         "reason": back.reason if path_ok else "the sealed WRIT path %s does not name %s" % (named, v.file),
+                         "bytes": len(v.payload()), "sha256": chain.sha256_file(path)})
         return rows
 
 
@@ -349,8 +373,9 @@ def route_unanswered(vector: dict) -> tuple[dict, str]:
 
 
 def route_awaiting_owner(vector: dict) -> tuple[dict, str]:
-    """A proposal the owner has not confirmed carries no authority to run: aut below the STEP-5 gate (BELOW_GATE: 0.55 - 0.01)
-    -> f_v5, which caps M1/M2 to M3 unless an earlier step holds."""
+    """The engine's own row, not one MODULE::ROUTING lists: a proposal the owner has not confirmed carries no authority to
+    run, so aut is lowered to the canon's BELOW_GATE of the STEP-5 gate (0.55 - 0.01 = 0.54) and f_v5 computes the mode,
+    which caps M1/M2 to M3 unless an earlier step holds."""
     v = canon.lower(vector, "aut", 0.54)
     return v, canon.f_v5(v)
 

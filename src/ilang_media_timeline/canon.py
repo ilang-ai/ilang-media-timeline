@@ -106,6 +106,8 @@ def judge(vector: dict, conf: float, reason: str) -> Judge:
     reason = reason.strip().replace("\n", " ")
     if not reason or len(reason) > 120:
         raise ValueError("R line: 1 to 120 characters")
+    if "]]>" in reason:
+        raise ValueError("R line holds ]]>, the three characters that end a CDATA section; no XMP sidecar can carry it")
     if not 0.0 <= float(conf) <= 1.0:
         raise ValueError("conf outside [0.00, 1.00]")
     return Judge(vec, f_v5(vec), round(float(conf), 2), reason)
@@ -223,7 +225,7 @@ def check_values(keys: dict) -> list[str]:
     if "rsl" in keys:
         r = str(keys["rsl"])
         wxh = re.match(r"^[0-9]+x[0-9]+$", r)          # the WxH form: both sides positive
-        if (wxh and not re.match(r"^[1-9][0-9]*x[1-9][0-9]*$", r)) or (not wxh and not re.match(r"^(auto|[A-Za-z0-9_-]+)$", r)):
+        if (wxh and not re.match(r"^[1-9][0-9]*x[1-9][0-9]*$", r)) or (not wxh and not re.match(r"^(auto|[A-Za-z0-9][A-Za-z0-9 _.+-]*)$", r)):
             out.append("rsl is WxH with positive sides, a tier or auto")
     if "fps" in keys and not re.match(r"^[1-9][0-9]*$", str(keys["fps"])):
         out.append("fps is a positive integer")

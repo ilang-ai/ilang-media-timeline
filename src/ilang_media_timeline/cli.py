@@ -21,7 +21,14 @@ import sys
 
 from . import blueprint, chain, compositor, engine, series
 
-FAILURES = (engine.EngineError, compositor.ToolMissing, series.SeriesError, chain.ChainError, blueprint.BlueprintError, RuntimeError, ValueError, OSError)
+FAILURES = (engine.EngineError, compositor.ToolMissing, series.SeriesError, chain.ChainError, blueprint.BlueprintError, RuntimeError, ValueError, OSError,
+            KeyError, StopIteration, subprocess.TimeoutExpired)
+
+
+def evolve_exit(mode: str) -> int:
+    """0 when evolve did its work (M1-M4: a proposal written or an approved series left open), 1 when it could not
+    (M5 nothing answered to evolve from, M6 the proposal repeats a recorded error)."""
+    return 0 if mode not in ("M5", "M6") else 1
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -81,16 +88,22 @@ def cmd_render(a):
     except FAILURES as e:
         print("render failed: %s" % e, file=sys.stderr)
         return 2
-    lines = ["%s/%s: %s, %d ms, tts %s%s, cards %s, cache hits %d misses %d, %.1fs" % (
+    lines = ["%s/%s: %s, %d ms, tts %s%s, cards %s%s, cache hits %d misses %d, %.1fs" % (
         r.folder, r.cut_file, r.cut_version, r.duration_ms, r.tts_mode, (" (%s)" % r.tts_note) if r.tts_note else "", r.card_provider,
-        r.cache["cache_hits"], r.cache["cache_misses"], r.seconds)]
+        (" (%s)" % r.card_note) if r.card_note else "", r.cache["cache_hits"], r.cache["cache_misses"], r.seconds)]
     lines += ["  %s %s %s %s" % (t["version"], t["take"], t["file"], t["cache"]) for t in r.take_versions]
     lines.append("  delivered: %s" % json.dumps(r.delivered))
-    lines.append("  chain: %s; the cut's chain is its XMP sidecar (MC-CX-001)" % ("c2patool present" if chain.c2patool_path() else "c2patool absent, so audio chains are XMP sidecars, unsigned"))
+    lines.append("  chain: %s" % chain_sentence(r.chain))
     if r.gate_exit is not None:
         lines.append("  gate exit %d: %s" % (r.gate_exit, r.gate_output.replace("\n", " | ")))
     emit(a, r.as_dict(), "\n".join(lines))
     return 0 if (r.gate_exit in (None, 0)) else 1
+
+
+def chain_sentence(info: dict) -> str:
+    """One line that says how the chains were sealed, from the render's own record."""
+    return "%s; the cut's chain is its XMP sidecar (MC-CX-001)" % (
+        "c2patool present, audio chains are C2PA assertions" if info.get("c2patool") else "c2patool absent, so audio chains are XMP sidecars, unsigned")
 
 
 def cmd_fanout(a):
@@ -102,8 +115,10 @@ def cmd_fanout(a):
         return 2
     lines = []
     for r in rs:
-        lines.append("%s: %s %d ms, cache hits %d misses %d, gate %s" % (r.series_id, r.cut_file, r.duration_ms, r.cache["cache_hits"], r.cache["cache_misses"],
-                                                                          "n/a" if r.gate_exit is None else r.gate_exit))
+        lines.append("%s: %s %d ms, tts %s%s, cards %s%s, cache hits %d misses %d, gate %s; chain: %s" % (
+            r.series_id, r.cut_file, r.duration_ms, r.tts_mode, (" (%s)" % r.tts_note) if r.tts_note else "", r.card_provider,
+            (" (%s)" % r.card_note) if r.card_note else "", r.cache["cache_hits"], r.cache["cache_misses"],
+            "n/a" if r.gate_exit is None else r.gate_exit, chain_sentence(r.chain)))
     emit(a, [r.as_dict() for r in rs], "\n".join(lines))
     return 0 if all(r.gate_exit in (None, 0) for r in rs) else 1
 
@@ -142,7 +157,7 @@ def cmd_evolve(a):
         print("evolve failed: %s" % e, file=sys.stderr)
         return 2
     emit(a, r, "%s: %s%s" % (r["mode"], r["sentence"], ("\n  next: " + r["run"]) if r.get("run") else ""))
-    return 0 if r["mode"] in ("M1", "M3") else 1
+    return evolve_exit(r["mode"])
 
 
 def cmd_gate(a):

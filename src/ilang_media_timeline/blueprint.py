@@ -283,12 +283,16 @@ def check(bp: Blueprint) -> list[str]:
         for k, v in t.gen.keys.items():
             if "]]>" in str(v):
                 out.append("%s: %s holds the three characters that end a CDATA section (]]>); change the value before generating (MOTHER RULE seal)" % (t.id, k))
+        if "]]>" in str(t.meta.get("reason", "")):
+            out.append("%s: reason holds ]]>; the R line of its JUDGE block could not be sealed, change the words" % t.id)
         if t.kind == "voice" and " ".join(str(t.gen.keys.get("dlg", "")).split()) != " ".join(bp.spoken_text().split()):
             out.append("%s: dlg is not the script (the voice speaks the script FACT; the GEN line must say the same words)" % t.id)
     for e, p in bp.presets.items():
         for k, v in list(p.fields.items()) + list(p.body.items()):
             if "]]>" in str(v):
                 out.append("%s: %s holds ]]>, which no XMP sidecar can carry; change the value" % (e, k))
+    if not any(t.kind == "voice" for t in bp.take_list()):
+        out.append("no voice take (::FACT{voice|id:@TAKE_VOICE|kind:voice|...} with an @AUD GEN line): nothing speaks the script")
     if not bp.slots():
         out.append("the script cues no slot: nothing anchors a shot to a word")
     if not bp.shots:
