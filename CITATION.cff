@@ -3,15 +3,13 @@ message: "If you use this software, please cite it as below."
 title: "ilang-media-timeline: a word-anchored video timeline engine for iLang blueprints"
 type: software
 authors:
-  - given-names: "Long Quan"
-    family-names: "Zhu"
-    orcid: "https://orcid.org/0009-0004-4540-8082"
-    affiliation: "iLang Inc."
+  - name: "iLang Inc."
+    website: "https://ilang.ai"
 repository-code: "https://github.com/ilang-ai/ilang-media-timeline"
 url: "https://ilang.ai/media-chain/"
 license: MIT
-version: "0.3.0"
-date-released: "2026-12-04"
+version: "0.3.1"
+date-released: "2026-12-06"
 keywords:
   - iLang
   - video generation

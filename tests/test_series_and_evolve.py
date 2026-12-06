@@ -53,7 +53,7 @@ def test_series_document_shape_and_verdict_rules(tmp_path):
     S.save()
     text = io.open(S.doc_path, encoding="utf-8", newline="").read()
     assert "\r" not in text and text.split("\n")[1].startswith("[TYPE:media_chain_series][ID:T-001]")
-    assert "::STATE{@CREDIT, author:ai_chuhai" in text and "::STATE{@LOOK_DARK" in text
+    assert "::STATE{@CREDIT, author:iLang Inc." in text and "::STATE{@LOOK_DARK" in text
     assert "::FACT{v1a_payload|file:v1a-hook.png|assertion:ai.ilang.chain|conf:confirmed}" in text
     assert "::FACT{v1_parents|takes:v1a|timeline:timeline_v1.json|by:agent|conf:confirmed}" in text
     assert '::DECIDE{@OWNER}{what:pending|why:"pending"|context:v1_' in text

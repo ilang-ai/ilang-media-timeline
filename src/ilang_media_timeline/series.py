@@ -21,7 +21,7 @@ from typing import Optional
 
 from . import canon, chain
 
-CREDIT = "::STATE{@CREDIT, author:ai_chuhai, page:https://ilang.ai/media-chain/, doi:10.5281/zenodo.24269385, license:MIT}"
+CREDIT = "::STATE{@CREDIT, author:iLang Inc., page:https://ilang.ai/media-chain/, doi:10.5281/zenodo.24269385, license:MIT}"
 OWNER = "::STATE{@OWNER, kind:person, role:owner_of_the_artifacts}"
 T_LINE = "  T:the_two_texts_that_follow_are_the_payload_byte_for_byte"
 PAYLOAD_RE = re.compile(r"^::FACT\{(?P<v>[A-Za-z0-9]+)_payload\|file:(?P<file>[^|}]+)\|assertion:ai\.ilang\.chain(?:\|[^}]*)?\}\s*$")
