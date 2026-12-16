@@ -52,6 +52,7 @@ class RenderResult:
     tts_timing: str                 # native (the synthesizer's own word boundaries) or whisper-1 (a transcription, said in the record)
     first_word_ms: int = 0          # RULE opening: when the first word is spoken; a render past aligner.OPENING_MS is refused before anything is written
     claims: int = 0                 # RULE facts: the claim lines the blueprint carries, each written into the series document
+    visible: dict = field(default_factory=dict)   # RULE visible: how the captions were measured and the most lines a caption block took; cards are checked as they render
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -225,7 +226,13 @@ def _render(bp, blueprint_path, S, n, folder, root, series_id, spec, tts, cards,
     if late:                                                             # RULE opening: refused before any version is written
         raise EngineError(late)
     first_word_ms = words[0].start_ms if words else 0
-    tl = aligner.build_timeline(syn, words, bp.shots, bp.overlays, fps=int(bp.resolved_keys(cut_take).get("fps", 30)))
+    keys = bp.resolved_keys(cut_take)
+    w, h = providers.size_of(keys)
+    fps = int(keys.get("fps", 30))
+    tl = aligner.build_timeline(syn, words, bp.shots, bp.overlays, fps=fps)
+    unfit, visible = compositor.caption_fit(tl, w, h)
+    if unfit:                                                            # RULE visible: refused before any version is written
+        raise EngineError(unfit)
     reused = S.version_with_key(vkey)
     if reused:
         voice_file = reused.file
@@ -267,7 +274,10 @@ def _render(bp, blueprint_path, S, n, folder, root, series_id, spec, tts, cards,
             jobs.append((t, key, providers.CardJob(os.path.join(work, out_name), t.meta.get("template", "hook_banner"), bp.resolved_keys(t), t.meta)))
         pending.append((t, key, got))
     if jobs:
-        paths, got_provider, card_note = providers.render_cards([job for _, _, job in jobs], prefer=cards)
+        try:
+            paths, got_provider, card_note = providers.render_cards([job for _, _, job in jobs], prefer=cards)
+        except providers.NotVisible as e:                                # RULE visible: no PNG, nothing cached, no version
+            raise EngineError(str(e))
         if got_provider != provider_cards:           # the fallback renderer's PNGs are stored under its own name, never as the browser's
             remap = {key: card_key(bp, t, got_provider) for t, key, _ in jobs}
             jobs = [(t, remap[key], job) for t, key, job in jobs]
@@ -290,9 +300,6 @@ def _render(bp, blueprint_path, S, n, folder, root, series_id, spec, tts, cards,
         take_versions.append({"version": vid, "take": t.id, "file": fname, "cache": "hit" if got else "miss"})
 
     # ---- the cut
-    keys = bp.resolved_keys(cut_take)
-    w, h = providers.size_of(keys)
-    fps = int(keys.get("fps", 30))
     cut_id = "v%d" % n
     cut_file = "%s-cut.mp4" % cut_id
     regions = {e: p.body for e, p in bp.presets.items() if p.body}
@@ -316,14 +323,14 @@ def _render(bp, blueprint_path, S, n, folder, root, series_id, spec, tts, cards,
         json.dumps({"cut": cut_id, "duration_ms": tl["duration_ms"], "takes": take_versions, "cache": store.stats.as_dict(), "tts_mode": syn.tts_mode,
                     "note": notes, "tts_note": note, "card_note": card_note, "cards": provider_cards, "blueprint": cut.blueprint,
                     "chain": chain_info, "tts_timing": syn.timing, "tts_voice": syn.voice, "tts_chars": len(bp.spoken_text()),
-                    "first_word_ms": first_word_ms, "claims": len(bp.claims)},
+                    "first_word_ms": first_word_ms, "claims": len(bp.claims), "visible": visible},
                    ensure_ascii=False, indent=1) + "\n")
     code, out = (None, "")
     if spec:
         code, out = S.gate(spec)
     return RenderResult(series_id, folder, cut_id, cut_file, timeline_file, tl["duration_ms"], syn.tts_mode, note, provider_cards, take_versions,
                         store.stats.as_dict(), code, out, round(time.time() - t0, 1), delivered, chain_info, card_note, syn.timing,
-                        first_word_ms, len(bp.claims))
+                        first_word_ms, len(bp.claims), visible)
 
 
 def _cut_keys(S: series.Series, cut: series.Version) -> dict:

@@ -39,6 +39,45 @@ def cjk_font_file():
     """The first installed font file that draws CJK text, or None (then Pillow's default font draws boxes and the note says so)."""
     return next((p for p in CJK_FONT_FILES if os.path.isfile(p)), None)            # the runnable demo, the same bytes as examples/demo-vertical
 _HEX = re.compile(r"#[0-9a-fA-F]{6}\b")
+SAFE = 0.06                 # RULE visible: the safe area is the frame inset by this fraction of its shorter side; the caption margins use the same number
+
+
+class NotVisible(Exception):
+    """RULE visible: text the blueprint shows must land whole inside the safe area of the frame. A card whose text does
+    not is refused, never cropped, shrunk or cut short; the sentence names the template, the text and where it fell."""
+
+
+def safe_box(w: int, h: int) -> tuple:
+    m = int(round(min(w, h) * SAFE))
+    return (m, m, w - m, h - m)
+
+
+def check_visible(template: str, boxes: list, w: int, h: int) -> None:
+    """boxes: (text, x1, y1, x2, y2) of every text run the card draws, in frame pixels. Raises NotVisible for the first
+    run outside the safe area (a run wider than its box counts by its painted width, not by the box)."""
+    x1, y1, x2, y2 = safe_box(w, h)
+    for text, a, b, c, d in boxes:
+        if a < x1 or b < y1 or c > x2 or d > y2:
+            raise NotVisible("the card %s shows %r at x=%d..%d, y=%d..%d, outside the safe area x=%d..%d, y=%d..%d of the %dx%d frame (RULE visible): "
+                             "shorter copy, fewer items, or a larger rsl; nothing is cropped, shrunk or cut short"
+                             % (template, short_text(text), a, c, b, d, x1, x2, y1, y2, w, h))
+
+
+def short_text(text, n: int = 60) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= n else text[:n - 1] + "\u2026"
+
+
+_TEXT_BOXES_JS = """() => {
+  const out = [];
+  for (const e of document.querySelectorAll('body *')) {
+    if (!Array.from(e.childNodes).some(n => n.nodeType === 3 && n.textContent.trim())) continue;
+    const r = e.getBoundingClientRect();
+    out.push({text: e.textContent.trim().slice(0, 80), x1: r.left, y1: r.top,
+              x2: Math.max(r.right, r.left + e.scrollWidth), y2: Math.max(r.bottom, r.top + e.scrollHeight)});
+  }
+  return out;
+}"""       # every element with text of its own: its box, widened to what it paints past the box (a word that could not wrap)
 
 
 # ------------------------------------------------------------------ palette and template variables
@@ -127,6 +166,8 @@ def _render_one_playwright(job: CardJob) -> str:
         browser = pw.chromium.launch()
         page = browser.new_page(viewport={"width": w, "height": h}, device_scale_factor=1)
         page.set_content(html_text, wait_until="load")
+        boxes = page.evaluate(_TEXT_BOXES_JS)
+        check_visible(job.template, [(b["text"], b["x1"], b["y1"], b["x2"], b["y2"]) for b in boxes], w, h)   # before any PNG exists
         page.screenshot(path=job.out_path, omit_background=True, full_page=False, type="png")
     finally:
         if browser is not None:
@@ -160,18 +201,27 @@ def render_card_pillow(job: CardJob) -> str:
     all_text = title + " " + str(job.meta.get("items", ""))
     font = _font(size, all_text)
     small = _font(max(18, size * 2 // 3), all_text)
+    boxes = []                                        # (text, x1, y1, x2, y2) of every run drawn, for RULE visible
     if job.template == "badge":
         d.rounded_rectangle([0, 0, w - 1, h - 1], radius=h // 4, fill=accent)
         d.text((w // 2, h // 2), title, fill=(0, 0, 0, 255), font=small, anchor="mm")
+        boxes.append((title,) + d.textbbox((w // 2, h // 2), title, font=small, anchor="mm"))
     else:
         d.rectangle([0, int(h * 0.42), int(w * 0.18), int(h * 0.42) + 10], fill=accent)
         y = int(h * 0.45)
         for line in _wrap(title, 18):
             d.text((int(w * 0.08), y), line, fill=(255, 255, 255, 255), font=font)
+            boxes.append((line,) + d.textbbox((int(w * 0.08), y), line, font=font))
             y += int(size * 1.3)
         items = [s.strip() for s in str(job.meta.get("items", "")).split(";") if s.strip()]
-        for i, it in enumerate(items):
-            d.text((int(w * 0.08), y + 20 + i * int(size * 1.1)), "%d  %s" % (i + 1, it), fill=accent, font=small)
+        yy, step = y + 20, max(18, size * 2 // 3)
+        for i, it in enumerate(items):                    # an item wraps by columns as the HTML card's row does; never one long line
+            for line in _wrap("%d  %s" % (i + 1, it), 27):
+                d.text((int(w * 0.08), yy), line, fill=accent, font=small)
+                boxes.append((line,) + d.textbbox((int(w * 0.08), yy), line, font=small))
+                yy += int(step * 1.3)
+            yy += int(step * 0.5)
+    check_visible(job.template, boxes, w, h)          # refused before any PNG exists
     os.makedirs(os.path.dirname(job.out_path) or ".", exist_ok=True)
     im.save(job.out_path)
     return job.out_path
@@ -226,6 +276,8 @@ def render_cards(jobs: list, prefer: str = "playwright") -> tuple[list, str, str
     if prefer == "playwright" and playwright_available():
         try:
             return render_cards_playwright(jobs), "mode0-html-card", ""
+        except NotVisible:                                               # a refusal is not a missing browser: no fallback renders it
+            raise
         except Exception as e:                                           # noqa: BLE001 - a missing browser is the usual cause
             note = "playwright could not render (%s); the Pillow card stands in" % " ".join(str(e).split())[:160]
             return [render_card_pillow(j) for j in jobs], "mode0-pillow-card", note

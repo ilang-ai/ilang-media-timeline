@@ -8,8 +8,8 @@ authors:
 repository-code: "https://github.com/ilang-ai/ilang-media-timeline"
 url: "https://ilang.ai/media-chain/"
 license: MIT
-version: "0.3.1"
-date-released: "2026-12-06"
+version: "0.3.2"
+date-released: "2026-12-16"
 keywords:
   - iLang
   - video generation

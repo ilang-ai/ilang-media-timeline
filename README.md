@@ -112,7 +112,7 @@ pick a CJK-capable font the platform ships (Microsoft YaHei, PingFang, Noto Sans
 
 ## Facts, opening, respelling, contact sheet
 
-Four things learned from watching how other book-to-film pipelines fail, written as rules the engine enforces (0.3.0):
+Four things learned from watching how other book-to-film pipelines fail, written as rules the engine enforces (0.3.0), and a fifth from watching a poster kit truncate its own headlines (0.3.2):
 
 - **RULE facts.** Every number, date or time the clip says or shows (the script, a card's `txt`, its `items`) needs a
   claim line in the blueprint: `::FACT{claim_<name>|says:"57.8%"|source:"<the primary record>"|locator:"<page, table or
@@ -132,6 +132,15 @@ Four things learned from watching how other book-to-film pipelines fail, written
   being spoken, into `review/<ID>/vN-sheet.png` beside the series root (never inside the series folder) with
   `vN-sheet.json` listing every frame. One look is enough for a verdict; the index is enough for a second model to
   report on the cut without playing it.
+- **RULE visible (0.3.2).** Text the blueprint shows lands whole inside the safe area of the frame, the frame inset by
+  six per cent of its shorter side, or the render is refused. A card whose title, items or badge text runs past the
+  area, measured on the painted text in the browser or in Pillow, is refused before any PNG exists, and no fallback
+  renderer draws it; a caption line that wraps past the bottom third the caption style declares, or holds a word wider
+  than the usable width, is refused before any version is written, with the slot, the lines and the pixels in the
+  sentence. Nothing is cropped, shrunk or cut short; the fix is shorter copy or a larger `rsl`. The record keeps how the
+  captions were measured (`visible`: the font file or columns, the line height, the most lines a block took). The
+  refusal is a lesson in `dna3_lessons.jsonl` like any failed render. The Pillow card wraps its item rows by columns as
+  the HTML card does; the rule found the demo's third item painted to the frame's edge in that renderer.
 
 Loudness is already one level across voices: the voice track passes `loudnorm` in the assembly, whichever vendor spoke it.
 

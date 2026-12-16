@@ -69,39 +69,158 @@ def caption_font(timeline: dict) -> str:
     return "Arial"
 
 
+CAPTION_FONT_FILES = {"Arial": ("C:/Windows/Fonts/arial.ttf", "/Library/Fonts/Arial.ttf", "/usr/share/fonts/truetype/msttcorefonts/Arial.ttf",
+                                "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"),      # Liberation Sans: Arial's metrics
+                      "Microsoft YaHei": ("C:/Windows/Fonts/msyh.ttc",), "PingFang SC": ("/System/Library/Fonts/PingFang.ttc",),
+                      "Noto Sans CJK SC": ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc")}
+
+
+def caption_font_file(family: str) -> Optional[str]:
+    """The file of the caption family on this machine, to measure with; None measures by columns and says so."""
+    return next((p for p in CAPTION_FONT_FILES.get(family, ()) if os.path.isfile(p)), None)
+
+
+def caption_size(height: int) -> int:
+    return max(28, int(height * 0.036))
+
+
+def _margin(width: int) -> int:
+    return int(width * providers.SAFE)
+
+
+def _cols(text: str) -> float:
+    """Columns of a run as the wrap counts them: a CJK glyph one em, anything else 0.6; one rule for the wrap and the check."""
+    return sum(1.0 if providers.has_cjk(c) else 0.6 for c in text)
+
+
+def _max_cols(width: int, size: int) -> int:
+    return max(6, int((width - 2 * _margin(width)) / size))     # CJK glyphs are about one em wide: wrap by hand, libass cannot break a run without spaces
+
+
+def karaoke_runs(words: list, max_cols: Optional[int]) -> list:
+    """(text, start_ms, end_ms, break_before) for one karaoke line: the words in order, each with its own time. With
+    max_cols (a line with CJK), a run longer than the line is split between its glyphs into column-sized pieces that
+    share its duration by columns (CJK breaks between glyphs; it has no spaces to break at), and a piece that would pass
+    the column count starts a new line. Without max_cols nothing splits or breaks: libass wraps Latin between words.
+    One function feeds the ASS text and the visibility check, so the two cannot drift."""
+    runs, col = [], 0.0
+    for w in words:
+        text = w["text"]
+        sep = "" if providers.has_cjk(text) else " "          # CJK runs on without spaces between its words
+        pieces = [text]
+        if max_cols and _cols(text) > max_cols:
+            pieces, cur, c = [], "", 0.0
+            for ch in text:
+                if cur and c + _cols(ch) > max_cols:
+                    pieces.append(cur)
+                    cur, c = "", 0.0
+                cur += ch
+                c += _cols(ch)
+            if cur:
+                pieces.append(cur)
+        total, t, dur = _cols(text) or 1.0, w["start_ms"], w["end_ms"] - w["start_ms"]
+        for k, piece in enumerate(pieces):
+            last = k == len(pieces) - 1
+            cols = _cols(piece) + (0.3 if sep and last else 0)
+            brk = bool(max_cols) and col > 0 and col + cols > max_cols
+            col = cols if brk else col + cols
+            end = w["end_ms"] if last else t + int(round(dur * _cols(piece) / total))
+            runs.append((piece + (sep if last else ""), t, end, brk))
+            t = end
+    return runs
+
+
+def caption_lines(words: list, width: int, size: int, measure=None) -> list:
+    """The lines libass will show for one karaoke line. A line with CJK breaks where ass_karaoke writes \\N (the runs of
+    karaoke_runs, by columns); a line without breaks between words once the measured width passes the usable width,
+    which is what WrapStyle 0 does give or take its balancing, which never adds a line. measure(text) -> pixels; None
+    counts columns times size."""
+    usable = width - 2 * _margin(width)
+    px = measure or (lambda t: _cols(t) * size)
+    lines, cur = [], []
+    if any(providers.has_cjk(w["text"]) for w in words):
+        for text, _, _, brk in karaoke_runs(words, _max_cols(width, size)):
+            if brk:
+                lines.append("".join(cur).rstrip())
+                cur = []
+            cur.append(text)
+        if cur:
+            lines.append("".join(cur).rstrip())
+        return lines
+    for w in words:
+        if cur and px(" ".join(cur + [w["text"]])) > usable:
+            lines.append(" ".join(cur))
+            cur = [w["text"]]
+        else:
+            cur.append(w["text"])
+    if cur:
+        lines.append(" ".join(cur))
+    return lines
+
+
+def caption_fit(timeline: dict, width: int, height: int, font: Optional[str] = None, size: Optional[int] = None) -> tuple:
+    """RULE visible for the captions: (problem or None, report). Every karaoke line, wrapped as libass will wrap it, fits
+    the usable width, and its block of lines stays in the bottom third the style declares (MarginV, a line height per
+    line). Widths and the line height come from the caption font's file when this machine has it, else from columns
+    and 1.2 em; the report says which. The first line that does not fit is named with its slot, lines and pixels."""
+    size = size or caption_size(height)
+    font = font or caption_font(timeline)
+    usable = width - 2 * _margin(width)
+    path = caption_font_file(font)
+    measure, line_h, how = None, int(size * 1.2), "columns"
+    if path:
+        from PIL import ImageFont
+        f = ImageFont.truetype(path, size)
+        measure = f.getlength
+        asc, desc = f.getmetrics()
+        line_h, how = asc + desc, os.path.basename(path)
+    room = height // 3 - int(height * 0.12)
+    report = {"measured_with": how, "font": font, "size": size, "line_height": line_h, "room": room, "usable": usable, "lines_max": 0}
+    for line in timeline.get("karaoke", []):
+        words = line.get("words") or []
+        if not words:
+            continue
+        lines = caption_lines(words, width, size, measure)
+        report["lines_max"] = max(report["lines_max"], len(lines))
+        for l in lines:
+            wd = int(round(measure(l) if measure else _cols(l) * size))
+            if wd > usable:
+                return ("the caption %r in slot %s is %d px wide at %s %d px (measured with %s); the usable width is %d of the %dx%d frame (RULE visible): "
+                        "a shorter word, or a larger rsl" % (providers.short_text(l), line.get("slot", "?"), wd, font, size, how, usable, width, height), report)
+        if len(lines) * line_h > room:
+            return ("the caption of slot %s wraps to %d lines, %d px at %s %d px (measured with %s); the bottom third holds %d px of the %dx%d frame "
+                    "(RULE visible): a shorter sentence in the slot, or a larger rsl" % (line.get("slot", "?"), len(lines), len(lines) * line_h, font, size, how, room, width, height), report)
+    return None, report
+
+
 def ass_karaoke(timeline: dict, width: int, height: int, pal: str = "", font: str = "Arial", size: Optional[int] = None) -> str:
     """One Dialogue per karaoke line (one per slot), each word a \\k span of its own duration in centiseconds.
     Sung words take PrimaryColour (the accent), unsung SecondaryColour (white); bottom third, centred."""
     p = providers.palette(pal)
     def bgr(hexcol):
         return ("&H00%s%s%s" % (hexcol[5:7], hexcol[3:5], hexcol[1:3])).upper()
-    size = size or max(28, int(height * 0.036))
+    size = size or caption_size(height)
     out = ["[Script Info]", "ScriptType: v4.00+", "PlayResX: %d" % width, "PlayResY: %d" % height, "WrapStyle: 0", "ScaledBorderAndShadow: yes", "",
            "[V4+ Styles]",
            "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-           "Style: Karaoke,%s,%d,%s,%s,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,1,2,%d,%d,%d,1" % (font, size, bgr(p["accent"]), bgr(p["fg"]), int(width * 0.06), int(width * 0.06), int(height * 0.12)),
+           "Style: Karaoke,%s,%d,%s,%s,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,1,2,%d,%d,%d,1" % (font, size, bgr(p["accent"]), bgr(p["fg"]), _margin(width), _margin(width), int(height * 0.12)),
            "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"]
-    max_cols = max(6, int((width - 2 * int(width * 0.06)) / size))   # CJK glyphs are about one em wide: wrap by hand, libass cannot break a run without spaces
+    max_cols = _max_cols(width, size)
     for line in timeline.get("karaoke", []):
         words = line["words"]
         if not words:
             continue
         start, end = line["start_ms"], line["end_ms"]
         cjk_line = any(providers.has_cjk(w["text"]) for w in words)
-        parts, t, col = [], start, 0.0
-        for w in words:
-            lead = w["start_ms"] - t
+        parts, t = [], start
+        for text, s_ms, e_ms, brk in karaoke_runs(words, max_cols if cjk_line else None):
+            lead = s_ms - t
             if lead > 0:
                 parts.append("{\\k%d}" % int(round(lead / 10)))
-            text = w["text"].replace("{", "(").replace("}", ")")
-            sep = "" if providers.has_cjk(text) else " "          # CJK runs on without spaces between its words
-            cols = sum(1.0 if providers.has_cjk(c) else 0.6 for c in text) + (0.3 if sep else 0)
-            if cjk_line and col > 0 and col + cols > max_cols:
+            if brk:
                 parts.append("\\N")
-                col = 0.0
-            col += cols
-            parts.append("{\\k%d}%s%s" % (max(1, int(round((w["end_ms"] - w["start_ms"]) / 10))), text, sep))
-            t = w["end_ms"]
+            parts.append("{\\k%d}%s" % (max(1, int(round((e_ms - s_ms) / 10))), text.replace("{", "(").replace("}", ")")))
+            t = e_ms
         out.append("Dialogue: 0,%s,%s,Karaoke,,0,0,0,,%s" % (_ass_time(start), _ass_time(end), "".join(parts).rstrip()))
     return "\n".join(out) + "\n"
 
