@@ -1,5 +1,7 @@
 # ilang-media-timeline
 
+[![iLang in use](https://ilang.ai/api/pulse-badge)](https://ilang.ai/pulse/)
+
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24807369.svg)](https://doi.org/10.5281/zenodo.24807369)
 
 Compiles a word-anchored iLang video blueprint into a reproducible vertical clip, and into 1-to-N variants, with every
