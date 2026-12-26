@@ -75,8 +75,8 @@ a manifest into the CLI is an open proposal. The core never depends on a vendor.
 ## Layout
 
 `src/ilang_media_timeline/`: canon (f_v5 and the closed registries), blueprint, aligner, cache, providers, compositor,
-chain, series, engine, cli; `templates/` the HTML cards and `demo/demo-vertical/` the demo, both shipped inside the
-package. `examples/demo-vertical/` is the same demo for reading (a test keeps the two copies identical). `tools/check_series.py`
+chain, series, engine, cli; `templates/` the 28 HTML cards and `demo/demo-vertical/` the demo, both shipped inside the
+package. `vocabulary/` the launch vocabulary (scene cards, archetypes, two books); `examples/cards-proof/` the two blueprints that render every card once. `examples/demo-vertical/` is the same demo for reading (a test keeps the two copies identical). `tools/check_series.py`
 the dataset gate; `tools/acceptance.py` the book's A1-A9 run. `skills/ilang-media-timeline/SKILL.md` the agent skill.
 
 ## Canon
@@ -87,7 +87,7 @@ Media Chain 1.2: [ilang.ai/media-chain](https://ilang.ai/media-chain/) (DOI 10.5
 ## Install from the repository
 
 ```
-pip install "git+https://github.com/ilang-ai/ilang-media-timeline@v0.2.0"
+pip install "git+https://github.com/ilang-ai/ilang-media-timeline@v0.4.0"
 ```
 
 The dataset gate (`check_series.py`) ships inside the package, so an installed `imt` gates a series with only `--spec`
@@ -145,6 +145,32 @@ Four things learned from watching how other book-to-film pipelines fail, written
   the HTML card does; the rule found the demo's third item painted to the frame's edge in that renderer.
 
 Loudness is already one level across voices: the voice track passes `loudnorm` in the assembly, whichever vendor spoke it.
+
+## Card templates and the launch vocabulary (0.4.0)
+
+`templates/` holds 28 HTML cards. The first three (`hook_banner`, `ranking_or_product_card`, `badge`) are the ones the demo
+uses; the other 25 are named after the shot archetypes below (`opening_beacon`, `stat_triad`, `split_verdict`, `closing_action`
+and so on) and take the same placeholders: `txt`, `sbj`, `items` (as `item1` to `item6` or `items_html`), and the palette's
+`bg`, `fg`, `accent`. A blueprint names one as `template:stat_triad` on the card's FACT line, as it named `template:hook_banner`;
+RULE visible applies to every one of them. `examples/cards-proof/vertical/` and `examples/cards-proof/landscape/` are two
+blueprints that render every template once at 1080x1920 and 1920x1080, with their render records and contact sheets.
+
+`vocabulary/` is what the cards were made for:
+
+- `scene-cards.csv`: 330 scenes of launch films and creator explainers, one row each: `purpose`, `beat`, `entry`, `exit`, the
+  text and image slots, `duration_s`, `canvas`, `light_or_dark`, `theme_vars`, `signature_move`, and the measured
+  `entry_ends_s` and `exit_holds_s`. For the 208 scenes that are HTML timelines the two windows were read from the live
+  GSAP timeline in a headless browser, tween by tween, not from the source text; a tween that starts with the first frame
+  and runs for at least max(3 s, 30% of the clip) is a camera drift, not an entry, and does not set the entry window.
+- `archetypes.csv`: the 28 shot archetypes those scenes cluster into, with member counts, role in the sequence, duration
+  range, canvas set, slot pattern and signature move. Twenty-five have a card template of the same name; `Host Split`,
+  `Corner Picture` and `Cutout Stage` are footage layouts and have none.
+- `SHOT-ARCHETYPES.ilang.md` and `LAUNCH-FILM-GRAMMAR.ilang.md`: two iLang engineering books (strict validator 0/0). The first
+  gives each archetype as a step with its slots and timing; the second sequences a launch film or an explainer from them and
+  refuses unsourced numbers (RULE facts still applies at render).
+
+Clean room: the vocabulary says what the studied scenes do, in this engine's words; no text, asset or code of theirs is in
+this repository.
 
 ## Citation
 

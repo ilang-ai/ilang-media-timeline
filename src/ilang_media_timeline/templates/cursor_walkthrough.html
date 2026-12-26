@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  *, *::before, *::after{box-sizing: border-box; margin: 0; padding: 0;}
+  :root{--imt-bg: {{bg}}; --imt-fg: {{fg}}; --imt-ac: {{accent}};}
+  html{inline-size: 100%;}
+  html{block-size: 100%;}
+  html{overflow: clip;}
+  body{inline-size: 100%;}
+  body{block-size: 100%;}
+  body{overflow: clip;}
+  body{background:var(--imt-bg)}
+  body{color: var(--imt-fg);}
+  body{font-family:Candara,sans-serif}
+  .imt-stage{inline-size: 100%;}
+  .imt-stage{block-size: 100%;}
+  .imt-stage{padding: 8.5vmin 8.5vmin;}
+  .imt-stage{display: grid;}
+  .imt-stage{align-content: center;}
+  .imt-kicker{font-family:Consolas,monospace}
+  .imt-kicker{font-size: 2.0vmin;}
+  .imt-kicker{letter-spacing: 0.10em;}
+  .imt-kicker{text-transform: uppercase;}
+  .imt-kicker{color: var(--imt-ac);}
+  .imt-kicker{font-weight: 700;}
+  .imt-kicker{margin-block-end: 1.6vmin;}
+  .imt-h1{font-size: 4.7vmin;}
+  .imt-h1{line-height: 1.14;}
+  .imt-h1{font-weight: 800;}
+  .imt-h1{letter-spacing: -0.02em;}
+  .imt-h1{overflow-wrap:anywhere}
+  .imt-h1-lg{font-size: 5.8vmin;}
+  .imt-h1-xl{font-size: 6.4vmin;}
+  .imt-up{text-transform: uppercase;}
+  .imt-it{font-style: italic;}
+  .imt-box{margin-block-start: 2.4vmin;}
+  .imt-box{border: 2px solid #7f848e44;}
+  .imt-box{border-radius: 1.6vmin;}
+  .imt-box{padding: 2.2vmin 2.6vmin;}
+  .imt-box{background: #7f848e14;}
+  .imt-box0{margin-block-start: 0;}
+  .imt-pad-sm{padding: 1.4vmin 1.8vmin;}
+  .imt-bdr-ac{border-color: var(--imt-ac);}
+  .imt-bg-ac{background:var(--imt-ac)}
+  .imt-fg-bg{color: var(--imt-bg);}
+  .imt-fg-ac{color: var(--imt-ac);}
+  .imt-fx{display: flex;}
+  .imt-ifx{display: inline-flex;}
+  .imt-gr{display: grid;}
+  .imt-col{flex-direction: column;}
+  .imt-aic{align-items: center;}
+  .imt-jcc{justify-content: center;}
+  .imt-jcb{justify-content:space-between}
+  .imt-asf{align-self: flex-start;}
+  .imt-tc{text-align: center;}
+  .imt-g1{gap: 1.2vmin;}
+  .imt-g2{gap: 1.8vmin;}
+  .imt-c2{grid-template-columns:1fr 1fr}
+  .imt-c3{grid-template-columns:1fr 1fr 1fr}
+  .imt-cdiv{grid-template-columns:1fr 4px 1fr}
+  .imt-mono{font-family:Consolas,monospace}
+  .imt-fw7{font-weight: 700;}
+  .imt-fw8{font-weight: 800;}
+  .imt-fw9{font-weight: 900;}
+  .imt-op6{opacity: 0.64;}
+  .imt-op8{opacity: 0.82;}
+  .imt-strike{text-decoration:line-through}
+  .imt-fs-sm{font-size: 1.85vmin;}
+  .imt-fs-md{font-size: 2.25vmin;}
+  .imt-fs-lg{font-size: 3.6vmin;}
+  .imt-fs-num{font-size: 6.2vmin;}
+  .imt-fs-num{line-height: 1.05;}
+  .imt-pill{border-radius: 999px;}
+  .imt-pill-pad{padding: 0.9vmin 2.2vmin;}
+  .imt-btn-pad{padding: 1.6vmin 3.4vmin;}
+  .imt-mt2{margin-block-start: 2.2vmin;}
+  .imt-mb1{margin-block-end: 0.7vmin;}
+  .imt-tick{inline-size: 3.4vmin;}
+  .imt-tick{block-size: 3.4vmin;}
+  .imt-tick{border-radius: 0.7vmin;}
+  .imt-tick{display: grid;}
+  .imt-tick{place-items: center;}
+  .imt-tick{flex-shrink: 0;}
+  .imt-dot{inline-size: 1.4vmin;}
+  .imt-dot{block-size: 1.4vmin;}
+  .imt-dot{border-radius: 50%;}
+  .imt-rule{inline-size: 12vmin;}
+  .imt-rule{block-size: 0.8vmin;}
+  .imt-rule{border-radius: 1vmin;}
+  .imt-rule{margin-block-end: 2.0vmin;}
+  .imt-bar-trk{inline-size: 100%;}
+  .imt-bar-trk{block-size: 1.8vmin;}
+  .imt-bar-trk{border-radius: 0.7vmin;}
+  .imt-bar-trk{background: #7f848e38;}
+  .imt-bar-trk{overflow: clip;}
+  .imt-bar-fill{block-size: 100%;}
+  .imt-bar-fill{border-radius: 0.7vmin;}
+  .imt-vdiv{block-size: 100%;}
+  .imt-vdiv{min-block-size: 7vmin;}
+  .imt-lbar{border-left:7px solid var(--imt-ac)}
+  .imt-lpad{padding-inline-start: 2.6vmin;}
+  .imt-ring{inline-size: 8.4vmin;}
+  .imt-ring{block-size: 8.4vmin;}
+  .imt-ring{border-radius: 50%;}
+  .imt-ring{border:4px solid var(--imt-ac)}
+  .imt-ring{margin-block-end: 2.0vmin;}
+  .imt-ico{inline-size: 2.2vmin;}
+  .imt-ico{block-size: 2.2vmin;}
+  .imt-ico{fill: none;}
+  .imt-ico{stroke: currentColor;}
+  .imt-ico{stroke-width: 2.8;}
+  .imt-ico-f{fill: currentColor;}
+  .imt-ico-lg{inline-size: 3.6vmin;}
+  .imt-ico-lg{block-size: 3.6vmin;}
+  .imt-svg{inline-size: 100%;}
+  .imt-svg{block-size: 11vmin;}
+  .imt-svg{display: block;}
+  .imt-ol{list-style: none;}
+  .imt-ol{display: grid;}
+  .imt-ol{gap: 1.3vmin;}
+  .imt-ol li{display: flex;}
+  .imt-ol li{align-items: center;}
+  .imt-ol li{gap: 1.6vmin;}
+  .imt-ol li{font-size: 2.2vmin;}
+  .imt-ol li{font-weight: 700;}
+  .imt-ol .n{inline-size: 3.6vmin;}
+  .imt-ol .n{block-size: 3.6vmin;}
+  .imt-ol .n{border-radius: 50%;}
+  .imt-ol .n{background:var(--imt-ac)}
+  .imt-ol .n{color: var(--imt-bg);}
+  .imt-ol .n{display: grid;}
+  .imt-ol .n{place-items: center;}
+  .imt-ol .n{font-family:Consolas,monospace}
+  .imt-ol .n{font-size: 1.8vmin;}
+  .imt-ol .n{flex-shrink: 0;}
+</style>
+</head>
+<body>
+  <main class="imt-stage">
+    <div class="imt-kicker">{{sbj}}</div>
+    <div class="imt-mt2 imt-ifx imt-aic imt-g2 imt-btn-pad imt-pill imt-bg-ac imt-fg-bg imt-asf">
+      <svg class="imt-ico-lg imt-ico-f" viewBox="0 0 24 24"><path d="M5 3l14 8-6 2-3 6z"/></svg>
+      <h1 class="imt-h1 imt-fg-bg">{{txt}}</h1>
+    </div>
+  </main>
+</body>
+</html>

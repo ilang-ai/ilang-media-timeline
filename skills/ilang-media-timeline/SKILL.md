@@ -15,7 +15,8 @@ whole timeline. Every take and the cut leave their file with the request and the
 ## Steps
 
 1. Read the brief. Write the direction in one sentence before anything else (DNA-1): the most general aim the user gave.
-2. `imt init <dir> --id <ID>` copies the demo blueprint; edit it. Keep every value inside the 20 media keys and the 29 core
+2. `imt init <dir> --id <ID>` copies the demo blueprint; edit it. For a launch film or an explainer, read `vocabulary/LAUNCH-FILM-GRAMMAR.ilang.md` for the sequence and
+   `vocabulary/SHOT-ARCHETYPES.ilang.md` for each shot; the 25 archetype cards in `templates/` take `template:<archetype_name>`. Keep every value inside the 20 media keys and the 29 core
    keys; never add a key. Presets hold what stays constant across versions; what will move goes on the GEN line.
 3. `imt check <dir>/blueprint.ilang.md` until the canon validator reports 0 errors in strict mode and the checks report 0 findings.
 4. `imt render <dir>/blueprint.ilang.md --series-id <ID>` makes series/<ID>/: the takes, `v1-cut.mp4`, `timeline_v1.json`,
